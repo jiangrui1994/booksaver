@@ -79,14 +79,35 @@ booksaver healthcheck   # 探活，容器 HEALTHCHECK 用
 booksaver version
 ```
 
+### 用户管理（不用起 HTTP 服务）
+
+忘记密码、或者容器里没有网页入口时，直接在跑服务的那台机器上改：
+
+```bash
+booksaver user list                          # 列出全部账号（含角色 / 状态 / 创建时间）
+booksaver user add <用户名> --role admin      # 新建，密码交互式输入（不回显）
+booksaver user passwd <用户名>                # 重置密码，交互式输入；改完旧 refresh token 全部吊销
+booksaver user enable <用户名>                # 启用
+booksaver user disable <用户名>               # 停用（已登录的会话下一次刷新即失效）
+```
+
+非交互用法（CI / 脚本）：
+
+```bash
+echo 'new-password' | booksaver user passwd admin --password-stdin
+booksaver user add ops --password 'new-password' --role user
+```
+
+密码规则：8–128 字节；`passwd` 会在同一事务里把该用户的 refresh token 全部置为 revoked，避免旧会话继续续期。
+
 ## 目录结构
 
 ```
-cmd/booksaver/         入口与子命令
+cmd/booksaver/         入口与子命令（serve / migrate / user / healthcheck）
 internal/config/       环境变量装载与校验
-internal/store/        SQLite 连接、迁移、用户与书源仓储
+internal/store/        SQLite 连接、迁移、用户/书源/阅读数据仓储
 internal/auth/         argon2id 口令、JWT 签发校验
-internal/api/          路由、中间件、统一响应、搜索编排
+internal/api/          路由、中间件、统一响应、搜索编排、阅读接口、封面代理
 internal/source/legado 书源解析、静态评级、规则引擎、四段抓取
 internal/probe/        站点可达性探测
 internal/web/          go:embed 前端产物
@@ -103,12 +124,15 @@ scripts/               开发期脚本：截图、书源统计
 - **聚合搜索**：单次最多 24 条源、8 并发、单源 7s / 整体 12s，SSE 边出边推；跨源按「书名+作者」归一合并，前端按相关度重排。
 - **规则体检**：用真实关键词（默认「诡秘之主」）批量试源，一次 8 条 / 8 并发 / 单源 8s，结果写回 `rule_status`（ok / empty / fail）与命中数；来源页因此能显示「真能搜出书」的源数，而不是只有「站点可达」。
 - **单源调试**：`GET /api/v1/sources/{id}/debug?q=` 把一次搜索剖开——请求地址、HTTP 状态、响应字节数、原文预览（前 6000 字节）、`bookList` 命中节点数、解析出的书目，并用 `stage`（ok / parse_miss / empty / request_error）告诉你该改规则还是该换源。前端支持 `?debug=<id>` 深链，能把某条源的现场直接贴给别人看。
+- **在线阅读**：搜索结果直接开读，目录与正文落 SQLite 缓存（实测 1454 章目录 762ms → 77ms、2358 字正文 833ms → 64ms）。阅读器是沉浸式全屏：字号 / 行距 / 纸白·米黄·夜间三套配色、常驻目录侧栏（可按章节名过滤）、上下章与 `←/→` 快捷键、切章与滚动自动记进度。
+- **书架与进度**：按账号存书架与阅读进度，换台机器接着读；书架按最近阅读排序，直接「继续读」。
+- **封面代理**：源站图片基本都有 Referer 防盗链，`/api/v1/img?u=` 用目标站自身作 Referer 取图，6h 内存缓存，挡掉内网地址（SSRF）。
 
 ## 开发脚本
 
 ```bash
 # 用本机 Chrome 的 CDP 截图（需先启动服务并拿到 token）
-node scripts/shot.mjs http://127.0.0.1:8080 <token> ../ui/shots app-search.png
+node scripts/shot.mjs http://127.0.0.1:8080 <token> ../ui/shots app-search.png app-reader.png app-shelf.png
 
 # 统计一份书源 JSON 的规则构成（JS 占比、四段齐全率、重复站点数）
 node scripts/analyze-sources.mjs ./testdata/legado-sample/b778fe6b.json
@@ -117,9 +141,9 @@ node scripts/analyze-sources.mjs ./testdata/legado-sample/b778fe6b.json
 ## 路线图
 
 - **M0** 骨架：多用户登录、SQLite 迁移、搜索 SSE 通道、前端壳 ✅
-- **M1** 书源引擎：导入与体检 ✅、L1 规则引擎 ✅、聚合搜索 ✅、单源调试器、详情与目录接口、阅读器 v1、EPUB 导出
-- **M2** 书架与进度：书架分组、进度同步、书签批注、TXT 导出
-- **M3** 夸克转存：账号绑定、状态机、限额与重试
+- **M1** 书源引擎：导入与体检 ✅、L1 规则引擎 ✅、聚合搜索 ✅、规则体检与单源调试 ✅
+- **M2** 阅读：目录/正文接口与缓存 ✅、沉浸式阅读器 v1 ✅、书架与进度 ✅、噪声规则库与 PWA（进行中）
+- **M3** 拿得走：EPUB/TXT 导出、夸克转存、任务中心
 - **M4** 电报频道：频道索引、消息解析、资源嗅探
 - **M5** 兼容性扩展：Legado L2（JS 规则）、更多网盘、邀请与配额后台
 

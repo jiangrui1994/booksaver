@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import BookCard from '../components/BookCard.vue'
 import { searchStream, type SearchBook, type SearchEvent, ApiError } from '../api/client'
 
 const route = useRoute()
+const router = useRouter()
 const q = ref('')
 const status = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
 const books = ref<SearchBook[]>([])
@@ -19,6 +20,16 @@ const stage = ref('')
 const abort = ref<AbortController | null>(null)
 
 const hotWords = ['诡秘之主', '三体', '大奉打更人', '凡人修仙传', '道诡异仙', '剑来']
+
+/** 聚合结果里挑第一个带详情页地址的来源开读；换源留到阅读页里做 */
+function openBook(book: SearchBook) {
+  const hit = (book.sources || []).find((s) => s.bookUrl && s.sourceId)
+  if (!hit) return
+  router.push({
+    name: 'reader',
+    query: { source: String(hit.sourceId), url: hit.bookUrl, title: book.title }
+  })
+}
 
 async function run(keyword?: string) {
   const kw = (keyword ?? q.value).trim()
@@ -199,7 +210,7 @@ onMounted(() => {
     <div class="list">
       <BookCard v-for="b in books" :key="b.key" :book="b">
         <template #actions>
-          <AppButton variant="primary" size="sm">在线阅读</AppButton>
+          <AppButton variant="primary" size="sm" @click="openBook(b)">在线阅读</AppButton>
           <AppButton size="sm">转存网盘</AppButton>
         </template>
       </BookCard>

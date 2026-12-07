@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import SourceBadge from './SourceBadge.vue'
-import type { SearchBook } from '../api/client'
+import { imgUrl, type SearchBook } from '../api/client'
 
 defineProps<{ book: SearchBook }>()
 
@@ -14,10 +14,9 @@ const coverBroken = ref(false)
     <div class="cover">
       <img
         v-if="book.cover && !coverBroken"
-        :src="book.cover"
+        :src="imgUrl(book.cover)"
         :alt="book.title"
         loading="lazy"
-        referrerpolicy="no-referrer"
         @error="coverBroken = true"
       />
       <div v-else class="cover-fallback">

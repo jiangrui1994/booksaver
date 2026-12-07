@@ -29,8 +29,38 @@ func TestEvalCSS(t *testing.T) {
 	}
 }
 
-func TestEvalXPath(t *testing.T) {
+// 链式取值是真实书源的主流写法：`.bookname@a@href`、`.cover@img@src`。
+// 只认末尾 @getter 会把中间那截当选择器，导致整条规则选不到东西。
+func TestEvalChainGetter(t *testing.T) {
 	d := newDemoDoc()
+	if got := firstOf(d.Eval(`.item!0 h3@a@href`)); got != "https://demo.test/book/1" {
+		t.Fatalf("链式 @a@href 失败: %q", got)
+	}
+	if got := firstOf(d.Eval(`.item!1 h3@a@text`)); got != "宿命之环" {
+		t.Fatalf("链式 @a@text 失败: %q", got)
+	}
+	// 链路中断时返回空，而不是把整段当 CSS 硬编译
+	if got := d.Eval(`.item!0 h3@table@href`); len(got) != 0 {
+		t.Fatalf("不存在的中间节点应返回空，得到 %v", got)
+	}
+}
+
+// 目录规则里 chapterName 常裸写 text、chapterUrl 裸写 href。
+func TestEvalBareGetter(t *testing.T) {
+	d := newDemoDoc()
+	nodes := d.SelectNodes(`@css:.item h3 a`)
+	if len(nodes) != 2 {
+		t.Fatalf("预期 2 个节点，得到 %d", len(nodes))
+	}
+	if got := firstOf(d.EvalOn(nodes, "text")); got != "诡秘之主" {
+		t.Fatalf("裸 text 取值失败: %q", got)
+	}
+	if got := firstOf(d.EvalOn(nodes, "href")); got != "https://demo.test/book/1" {
+		t.Fatalf("裸 href 取值失败: %q", got)
+	}
+}
+
+func TestEvalXPath(t *testing.T) {	d := newDemoDoc()
 	got := d.Eval(`@xpath://div[@id="list"]/div/h3/a/text()`)
 	if len(got) != 2 || got[0] != "诡秘之主" {
 		t.Fatalf("xpath 文本节点失败: %v", got)
@@ -73,8 +103,13 @@ func TestEvalFallbackAndConcat(t *testing.T) {
 
 func TestEvalRegex(t *testing.T) {
 	d := newDemoDoc()
-	if got := firstOf(d.Eval(`@css:.item!0 em@text##(\d+\.?\d*)`)); got != "123" {
-		t.Fatalf("## 只给正则应取第一个分组: %q", got)
+	// Legado 语义：## 只写正则 = 删除匹配内容（这是绝大多数正文清洗规则的用法）
+	if got := firstOf(d.Eval(`@css:.item!0 em@text##(\d+\.?\d*)`)); got != "万字" {
+		t.Fatalf("## 只给正则应为删除匹配: %q", got)
+	}
+	// 想抽分组要显式写替换模板
+	if got := firstOf(d.Eval(`@css:.item!0 em@text##^(\d+).*$##$1`)); got != "123" {
+		t.Fatalf("## 显式分组替换失败: %q", got)
 	}
 	// 剥掉单位：第三段留空即全文替换
 	if got := firstOf(d.Eval(`@css:.item!0 em@text##万字##`)); got != "123" {
@@ -85,6 +120,32 @@ func TestEvalRegex(t *testing.T) {
 	}
 	if got := firstOf(d.Eval(`@css:.item!0 em@text##123##`)); got != "万字" {
 		t.Fatalf("## 指定子串删除失败: %q", got)
+	}
+}
+
+// 正文清洗规则里的 {{baseUrl}} 必须展开成站点地址，否则广告前缀删不掉。
+func TestRegexBaseURL(t *testing.T) {
+	d := newDemoDoc()
+	d.Base = "https://demo.test/book/1"
+	got := firstOf(d.Eval(`@css:.item!0 h3@text##{{baseUrl}}|诡秘`))
+	if got != "之主" {
+		t.Fatalf("{{baseUrl}} 展开后应删掉前缀，得到 %q", got)
+	}
+}
+
+// jsoup 扩展选择器：[attr~=regex] 与 :contains()。
+func TestEvalExtendedSelector(t *testing.T) {
+	d := newDemoDoc()
+	got := d.Eval(`@css:a[href~=/book/\d+]`)
+	if len(got) != 2 {
+		t.Fatalf("属性正则选择器失败: %v", got)
+	}
+	got = d.Eval(`@css:span:contains(爱潜水)`)
+	if len(got) != 2 {
+		t.Fatalf(":contains 选择器失败: %v", got)
+	}
+	if got := firstOf(d.Eval(`@css:span:contains(不存在的字)`)); got != "" {
+		t.Fatalf(":contains 不应命中: %q", got)
 	}
 }
 

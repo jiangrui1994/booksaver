@@ -1,0 +1,726 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  addToShelf,
+  fetchChapter,
+  fetchToc,
+  getProgress,
+  saveProgress,
+  type ChapterResponse,
+  type TocResponse
+} from '../api/client'
+
+const route = useRoute()
+const router = useRouter()
+
+const sourceId = Number(route.query.source || 0)
+const bookUrl = String(route.query.url || '')
+const bsHint = Number(route.query.bsid || 0)
+const titleHint = String(route.query.title || '')
+
+const toc = ref<TocResponse | null>(null)
+const chapter = ref<ChapterResponse | null>(null)
+const loadingToc = ref(true)
+const loadingChapter = ref(false)
+const errMsg = ref('')
+const chapterErr = ref('')
+
+const tocOpen = ref(false)
+const filter = ref('')
+const activeIdx = ref(0)
+
+// 排版：字体大小 / 行高 / 主题，存本地，下次进来还是自己的口味
+const fontSize = ref(Number(localStorage.getItem('bs.fontSize') || 19))
+const lineHeight = ref(Number(localStorage.getItem('bs.lineHeight') || 1.9))
+const theme = ref(localStorage.getItem('bs.theme') || 'paper') // paper | sepia | dark
+
+const shelfBookId = ref<number | null>(null)
+const shelfMsg = ref('')
+const scrollEl = ref<HTMLElement | null>(null)
+
+const paragraphs = computed(() => (chapter.value?.content || '').split('\n').filter(Boolean))
+
+const filteredChapters = computed(() => {
+  const list = toc.value?.chapters || []
+  const q = filter.value.trim()
+  if (!q) return list
+  return list.filter((c) => c.title.includes(q) || String(c.idx + 1) === q)
+})
+
+const currentTitle = computed(() => chapter.value?.title || toc.value?.title || titleHint || '阅读')
+
+const canPrev = computed(() => !!chapter.value && chapter.value.prev > 0)
+const canNext = computed(() => !!chapter.value && chapter.value.next > 0)
+
+const themeLabel = computed(() => ({ paper: '纸白', sepia: '米黄', dark: '夜间' }[theme.value] || '纸白'))
+
+const styleVars = computed(() => ({
+  '--reader-fs': `${fontSize.value}px`,
+  '--reader-lh': String(lineHeight.value)
+}))
+
+let saveTimer: number | undefined
+
+function toast(msg: string) {
+  shelfMsg.value = msg
+  window.setTimeout(() => {
+    if (shelfMsg.value === msg) shelfMsg.value = ''
+  }, 2400)
+}
+
+function persistPrefs() {
+  localStorage.setItem('bs.fontSize', String(fontSize.value))
+  localStorage.setItem('bs.lineHeight', String(lineHeight.value))
+  localStorage.setItem('bs.theme', theme.value)
+}
+
+function scrollPct() {
+  const el = scrollEl.value
+  if (!el) return 0
+  const max = el.scrollHeight - el.clientHeight
+  if (max <= 0) return 0
+  return Math.min(1, Math.max(0, el.scrollTop / max))
+}
+
+function scheduleProgress() {
+  const bookId = shelfBookId.value
+  if (!bookId || !chapter.value) return
+  window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => {
+    void saveProgress(bookId, {
+      bookSourceId: chapter.value!.bookSourceId,
+      chapterIdx: chapter.value!.idx,
+      scrollPct: scrollPct()
+    }).catch(() => {})
+  }, 700)
+}
+
+async function loadToc() {
+  loadingToc.value = true
+  errMsg.value = ''
+  try {
+    const data = await fetchToc(sourceId, { url: bookUrl || undefined, bsid: bsHint || undefined })
+    toc.value = data
+    shelfBookId.value = data.bookId
+    let start = 0
+    // 已经在书架里的书：接着上次那章读
+    try {
+      const p = await getProgress(data.bookId)
+      if (p && typeof p.chapterIdx === 'number' && p.chapterIdx > 0) start = p.chapterIdx
+    } catch {
+      /* 没进度就从第一章开始，不用当错误 */
+    }
+    await openChapter(start)
+  } catch (e: any) {
+    errMsg.value = e?.message || '拉取目录失败'
+  } finally {
+    loadingToc.value = false
+  }
+}
+
+async function openChapter(idx: number) {
+  if (!toc.value || loadingChapter.value) return
+  loadingChapter.value = true
+  chapterErr.value = ''
+  activeIdx.value = idx
+  try {
+    const data = await fetchChapter(sourceId, toc.value.bookSourceId, idx)
+    chapter.value = data
+    activeIdx.value = data.idx
+    await nextTick()
+    if (scrollEl.value) scrollEl.value.scrollTop = 0
+    scheduleProgress()
+    // 目录里当前章滚进可视区
+    document.querySelector('.toc-item.active')?.scrollIntoView({ block: 'nearest' })
+  } catch (e: any) {
+    chapterErr.value = e?.message || '这一章没取到'
+  } finally {
+    loadingChapter.value = false
+  }
+}
+
+function go(idx: number) {
+  if (idx < 0) return
+  void openChapter(idx)
+}
+
+async function onShelf() {
+  if (!toc.value) return
+  try {
+    const r = await addToShelf(toc.value.bookSourceId)
+    shelfBookId.value = r.bookId
+    toast(`已加入书架：${r.title}`)
+    scheduleProgress()
+  } catch (e: any) {
+    toast(e?.message || '加入书架失败')
+  }
+}
+
+function toggleTheme() {
+  theme.value = theme.value === 'paper' ? 'sepia' : theme.value === 'sepia' ? 'dark' : 'paper'
+  persistPrefs()
+}
+
+function bumpFont(delta: number) {
+  fontSize.value = Math.min(30, Math.max(15, fontSize.value + delta))
+  persistPrefs()
+}
+
+function bumpLine(delta: number) {
+  lineHeight.value = Math.min(2.4, Math.max(1.5, Math.round((lineHeight.value + delta) * 10) / 10))
+  persistPrefs()
+}
+
+function onKey(ev: KeyboardEvent) {
+  const tag = (ev.target as HTMLElement)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return
+  if (ev.key === 'ArrowLeft') go((chapter.value?.prev || 0) - 0 || activeIdx.value - 1)
+  else if (ev.key === 'ArrowRight') go(canNext.value ? chapter.value!.next : activeIdx.value + 1)
+  else if (ev.key === 'Escape') tocOpen.value = false
+}
+
+onMounted(() => {
+  if (!sourceId || (!bookUrl && !bsHint)) {
+    errMsg.value = '缺少书籍参数，请从搜索结果重新进入'
+    loadingToc.value = false
+    return
+  }
+  void loadToc()
+  window.addEventListener('keydown', onKey)
+  window.addEventListener('beforeunload', onUnload)
+})
+
+function onUnload() {
+  const bookId = shelfBookId.value
+  if (!bookId || !chapter.value) return
+  const body = JSON.stringify({
+    bookSourceId: chapter.value.bookSourceId,
+    chapterIdx: chapter.value.idx,
+    scrollPct: scrollPct()
+  })
+  // 关页面时用 keepalive 捎带一次，避免丢进度
+  void fetch(`/api/v1/progress/${bookId}`, {
+    method: 'PUT',
+    keepalive: true,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${localStorage.getItem('booksaver.token') || ''}`
+    },
+    body
+  }).catch(() => {})
+}
+
+onBeforeUnmount(() => {
+  onUnload()
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('beforeunload', onUnload)
+})
+
+watch(tocOpen, (open) => {
+  if (open) nextTick(() => document.querySelector('.toc-item.active')?.scrollIntoView({ block: 'center' }))
+})
+
+function back() {
+  if (window.history.length > 1) router.back()
+  else router.push('/')
+}
+</script>
+
+<template>
+  <div class="reader" :class="`t-${theme}`" :style="styleVars">
+    <div class="bar">
+      <button class="icon" type="button" title="返回" @click="back">←</button>
+      <button class="icon toc-btn" type="button" title="目录" @click="tocOpen = !tocOpen">
+        <span class="toc-glyph">☰</span>
+        <span class="toc-word">目录</span>
+      </button>
+      <div class="bar-title">
+        <strong>{{ toc?.title || titleHint || '阅读' }}</strong>
+        <span v-if="toc?.author" class="bar-author">{{ toc.author }}</span>
+      </div>
+
+      <div class="bar-tools">
+        <button class="icon" type="button" title="字小一点" @click="bumpFont(-1)">A−</button>
+        <button class="icon" type="button" title="字大一点" @click="bumpFont(1)">A+</button>
+        <button class="icon wide" type="button" title="行距" @click="bumpLine(0.1)">行距</button>
+        <button class="icon wide" type="button" title="换配色" @click="toggleTheme">{{ themeLabel }}</button>
+        <button class="icon wide shelf" type="button" @click="onShelf">加入书架</button>
+      </div>
+    </div>
+
+    <div v-if="shelfMsg" class="toast">{{ shelfMsg }}</div>
+
+    <div class="stage">
+      <aside class="toc" :class="{ open: tocOpen }">
+        <div class="toc-head">
+          <input v-model="filter" class="toc-filter" type="search" placeholder="搜章节名 / 章号" />
+          <span class="toc-count">{{ toc?.chapters.length || 0 }} 章</span>
+        </div>
+        <div v-if="loadingToc" class="toc-hint">正在拉目录…</div>
+        <div v-else-if="errMsg" class="toc-hint err">{{ errMsg }}</div>
+        <div v-else class="toc-list">
+          <button
+            v-for="c in filteredChapters"
+            :key="c.idx"
+            class="toc-item"
+            :class="{ active: c.idx === activeIdx }"
+            type="button"
+            @click="openChapter(c.idx)"
+          >
+            <span class="toc-idx num">{{ c.idx + 1 }}</span>
+            <span class="toc-title">{{ c.title }}</span>
+          </button>
+          <div v-if="!filteredChapters.length" class="toc-hint">没有匹配的章节</div>
+        </div>
+      </aside>
+
+      <main ref="scrollEl" class="paper-pane" @scroll.passive="scheduleProgress">
+        <article class="paper">
+          <div v-if="loadingToc" class="skeleton">
+            <div class="sk-line w60" />
+            <div v-for="i in 8" :key="i" class="sk-line" />
+          </div>
+
+          <div v-else-if="errMsg" class="state">
+            <h2>这本没打开</h2>
+            <p>{{ errMsg }}</p>
+            <p class="state-tip">书源站点可能改了版式或暂时不可达，回搜索结果换一个来源试试。</p>
+            <button class="cta" type="button" @click="router.push('/')">回到搜索</button>
+          </div>
+
+          <template v-else>
+            <header class="ch-head">
+              <h1>{{ currentTitle }}</h1>
+              <p class="ch-meta">
+                <span v-if="chapter" class="num">{{ chapter.idx + 1 }} / {{ chapter.total }}</span>
+                <span v-if="chapter?.cached" class="cached">本地缓存</span>
+              </p>
+            </header>
+
+            <div v-if="chapterErr" class="state inline">
+              <p>{{ chapterErr }}</p>
+              <button class="cta sm" type="button" @click="openChapter(activeIdx)">重试这一章</button>
+            </div>
+            <div v-else-if="loadingChapter && !paragraphs.length" class="skeleton">
+              <div v-for="i in 6" :key="i" class="sk-line" />
+            </div>
+            <div v-else class="content" :class="{ dim: loadingChapter }">
+              <p v-for="(p, i) in paragraphs" :key="i">{{ p }}</p>
+              <p v-if="!paragraphs.length" class="empty">这一章正文是空的，可能源站改版了。</p>
+            </div>
+
+            <footer class="ch-foot">
+              <button class="cta ghost" type="button" :disabled="!canPrev" @click="go(chapter!.prev)">
+                ← 上一章
+              </button>
+              <button class="cta" type="button" :disabled="!canNext" @click="go(chapter!.next)">
+                下一章 →
+              </button>
+            </footer>
+          </template>
+        </article>
+      </main>
+    </div>
+
+    <div v-if="tocOpen" class="scrim" @click="tocOpen = false" />
+  </div>
+</template>
+
+<style scoped>
+.reader {
+  --paper-bg: #fbf8f2;
+  --paper-ink: #23211d;
+  --paper-ink-2: #6b6459;
+  min-height: 100vh;
+  background: var(--paper-bg);
+  color: var(--paper-ink);
+  display: flex;
+  flex-direction: column;
+}
+
+.t-sepia {
+  --paper-bg: #f4ecdc;
+  --paper-ink: #35302a;
+  --paper-ink-2: #7a7060;
+}
+
+.t-dark {
+  --paper-bg: #16181b;
+  --paper-ink: #cfccc4;
+  --paper-ink-2: #8d8a83;
+}
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--paper-bg);
+  border-bottom: 1px solid color-mix(in srgb, var(--paper-ink) 10%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.icon {
+  border: 1px solid color-mix(in srgb, var(--paper-ink) 18%, transparent);
+  background: transparent;
+  color: var(--paper-ink);
+  border-radius: var(--r-6);
+  padding: 4px 9px;
+  font-size: var(--fz-body-s);
+  cursor: pointer;
+  line-height: 1.5;
+}
+
+.icon:hover {
+  border-color: color-mix(in srgb, var(--paper-ink) 40%, transparent);
+}
+
+.icon.wide {
+  letter-spacing: 0.04em;
+}
+
+.icon.shelf {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.toc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bar-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.bar-title strong {
+  font-family: var(--font-serif);
+  font-size: var(--fz-h3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bar-author {
+  font-size: var(--fz-caption);
+  color: var(--paper-ink-2);
+  white-space: nowrap;
+}
+
+.bar-tools {
+  margin-left: auto;
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  top: 64px;
+  transform: translateX(-50%);
+  z-index: 40;
+  background: var(--ink);
+  color: #fff;
+  padding: 7px 16px;
+  border-radius: 999px;
+  font-size: var(--fz-body-s);
+  box-shadow: var(--shadow-md);
+}
+
+.stage {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 268px 1fr;
+  min-height: 0;
+}
+
+.toc {
+  border-right: 1px solid color-mix(in srgb, var(--paper-ink) 10%, transparent);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 46px);
+  position: sticky;
+  top: 46px;
+  overflow: hidden;
+}
+
+.toc-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-bottom: 1px solid color-mix(in srgb, var(--paper-ink) 8%, transparent);
+}
+
+.toc-filter {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--paper-ink) 16%, transparent);
+  background: color-mix(in srgb, var(--paper-bg) 70%, #fff 30%);
+  color: var(--paper-ink);
+  border-radius: var(--r-6);
+  padding: 5px 8px;
+  font-size: var(--fz-body-s);
+  outline: none;
+}
+
+.toc-count {
+  font-size: var(--fz-caption);
+  color: var(--paper-ink-2);
+  white-space: nowrap;
+}
+
+.toc-list {
+  overflow-y: auto;
+  padding: var(--sp-2) 0 var(--sp-6);
+}
+
+.toc-item {
+  width: 100%;
+  display: flex;
+  gap: var(--sp-2);
+  align-items: baseline;
+  padding: 6px var(--sp-3);
+  border: 0;
+  background: transparent;
+  color: var(--paper-ink-2);
+  text-align: left;
+  font-size: var(--fz-body-s);
+  cursor: pointer;
+  line-height: 1.5;
+}
+
+.toc-item:hover {
+  background: color-mix(in srgb, var(--paper-ink) 5%, transparent);
+  color: var(--paper-ink);
+}
+
+.toc-item.active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-weight: 600;
+}
+
+.toc-idx {
+  flex: 0 0 34px;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--paper-ink) 45%, transparent);
+}
+
+.toc-title {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toc-hint {
+  padding: var(--sp-4);
+  font-size: var(--fz-body-s);
+  color: var(--paper-ink-2);
+}
+
+.toc-hint.err {
+  color: var(--warn);
+}
+
+.paper-pane {
+  overflow-y: auto;
+  max-height: calc(100vh - 46px);
+}
+
+.paper {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--sp-10) var(--sp-6) var(--sp-14);
+}
+
+.ch-head h1 {
+  font-family: var(--font-serif);
+  font-size: calc(var(--reader-fs) + 7px);
+  line-height: 1.4;
+  margin: 0 0 var(--sp-2);
+}
+
+.ch-meta {
+  display: flex;
+  gap: var(--sp-3);
+  font-size: var(--fz-caption);
+  color: var(--paper-ink-2);
+  margin: 0 0 var(--sp-8);
+}
+
+.cached {
+  color: var(--ok);
+}
+
+.content {
+  font-family: var(--font-serif);
+  font-size: var(--reader-fs);
+  line-height: var(--reader-lh);
+  letter-spacing: 0.01em;
+  transition: opacity 120ms ease;
+}
+
+.content.dim {
+  opacity: 0.35;
+}
+
+.content p {
+  margin: 0 0 calc(var(--reader-fs) * 0.85);
+  text-indent: 2em;
+  text-align: justify;
+}
+
+.empty {
+  color: var(--paper-ink-2);
+  text-indent: 0;
+}
+
+.ch-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin-top: var(--sp-10);
+  padding-top: var(--sp-6);
+  border-top: 1px solid color-mix(in srgb, var(--paper-ink) 10%, transparent);
+}
+
+.cta {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  padding: 8px 18px;
+  border-radius: var(--r-6);
+  font-size: var(--fz-body-s);
+  cursor: pointer;
+}
+
+.cta.ghost {
+  background: transparent;
+  color: var(--paper-ink);
+  border-color: color-mix(in srgb, var(--paper-ink) 22%, transparent);
+}
+
+.cta.sm {
+  padding: 5px 12px;
+}
+
+.cta[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.state {
+  padding: var(--sp-10) 0;
+}
+
+.state.inline {
+  padding: var(--sp-6) 0;
+}
+
+.state h2 {
+  font-family: var(--font-serif);
+  margin: 0 0 var(--sp-3);
+}
+
+.state p {
+  color: var(--paper-ink-2);
+  font-size: var(--fz-body-s);
+  margin: 0 0 var(--sp-3);
+}
+
+.state-tip {
+  color: var(--ink-3);
+}
+
+.skeleton {
+  padding-top: var(--sp-4);
+}
+
+.sk-line {
+  height: 14px;
+  border-radius: 3px;
+  margin-bottom: 14px;
+  background: color-mix(in srgb, var(--paper-ink) 8%, transparent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.sk-line.w60 {
+  width: 60%;
+  height: 22px;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.scrim {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .stage {
+    grid-template-columns: 1fr;
+  }
+
+  .toc-btn .toc-word {
+    display: none;
+  }
+
+  .bar-tools .icon.wide:nth-child(3),
+  .bar-tools .icon.wide:nth-child(4) {
+    display: none;
+  }
+
+  .toc {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 82vw;
+    max-width: 320px;
+    max-height: none;
+    z-index: 30;
+    background: var(--paper-bg);
+    transform: translateX(-102%);
+    transition: transform 160ms ease;
+  }
+
+  .toc.open {
+    transform: none;
+    box-shadow: var(--shadow-md);
+  }
+
+  .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.28);
+    z-index: 25;
+  }
+
+  .paper {
+    padding: var(--sp-6) var(--sp-4) var(--sp-10);
+  }
+
+  .paper-pane {
+    max-height: none;
+  }
+}
+</style>

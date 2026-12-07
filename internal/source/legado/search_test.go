@@ -75,7 +75,7 @@ func htmlSource(base string) *Source {
 		"searchUrl":"/search?q={{key}}&page={{page}}",
 		"ruleSearch":{
 			"bookList":"@css:.result-list .book",
-			"name":"@css:h3 a@text##《(.*)》",
+			"name":"@css:h3 a@text##^《|》.*$",
 			"author":"@css:.author@text",
 			"bookUrl":"@css:h3 a@href",
 			"wordCount":"@css:.cnt@text"

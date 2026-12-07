@@ -188,11 +188,11 @@ func (e *Engine) BookInfo(ctx context.Context, src *Source, bookURL string) (Boo
 
 	d := BookDetail{
 		Name:        CollapseSpace(firstOf(doc.Eval(rs["name"]))),
-		Author:      CollapseSpace(firstOf(doc.Eval(rs["author"]))),
+		Author:      cleanAuthor(CollapseSpace(firstOf(doc.Eval(rs["author"])))),
 		Intro:       strings.TrimSpace(firstOf(doc.Eval(rs["intro"]))),
 		CoverURL:    ResolveURL(finalURL, firstOf(doc.Eval(rs["coverUrl"]))),
 		Kind:        CollapseSpace(firstOf(doc.Eval(rs["kind"]))),
-		LastChapter: CollapseSpace(firstOf(doc.Eval(rs["lastChapter"]))),
+		LastChapter: cleanPromo(CollapseSpace(firstOf(doc.Eval(rs["lastChapter"])))),
 		WordCount:   CollapseSpace(firstOf(doc.Eval(rs["wordCount"]))),
 		TocURL:      ResolveURL(finalURL, firstOf(doc.Eval(rs["tocUrl"]))),
 		BookURL:     finalURL,
@@ -202,6 +202,19 @@ func (e *Engine) BookInfo(ctx context.Context, src *Source, bookURL string) (Boo
 		d.TocURL = finalURL
 	}
 	return d, nil
+}
+
+// cleanPromo 丢掉「橘子小说www.xxx.info」这种把站点广告糊进最新章字段的脏值。
+func cleanPromo(s string) string {
+	low := strings.ToLower(s)
+	if strings.Contains(low, "www.") || strings.Contains(low, "http") || strings.Contains(low, ".com") ||
+		strings.Contains(low, ".info") || strings.Contains(low, ".net") || strings.Contains(low, ".org") {
+		return ""
+	}
+	if strings.Contains(s, "请记住本书") || strings.Contains(s, "首发") {
+		return ""
+	}
+	return s
 }
 
 // Toc 抓目录。只取章节名与链接，VIP/付费章节保持原样，由上层决定要不要跳过。
@@ -254,6 +267,12 @@ func (e *Engine) Content(ctx context.Context, src *Source, chapterURL string) (s
 	doc.Base = finalURL
 
 	raw := strings.Join(doc.Eval(rule), "\n")
+	// replaceRegex 是对整段正文的二次清洗（Legado 的独立字段），同样按"删除匹配"处理
+	if rr := strings.TrimSpace(rs["replaceRegex"]); rr != "" {
+		if re := parseRegex(strings.TrimPrefix(rr, "##")); re != nil {
+			raw = re.apply(raw)
+		}
+	}
 	if strings.Contains(raw, "<") {
 		raw = TextFromHTML(raw)
 	}

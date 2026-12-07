@@ -18,10 +18,25 @@ type Server struct {
 	cfg   *config.Config
 	st    *store.Store
 	webFS fs.FS
+	// 封面代理专用：不跟随重定向到奇怪的地方，超时也短一点
+	imgClient *http.Client
 }
 
 func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
-	return &Server{cfg: cfg, st: st, webFS: webFS}
+	return &Server{
+		cfg:   cfg,
+		st:    st,
+		webFS: webFS,
+		imgClient: &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 3 {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		},
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -31,6 +46,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.Handle("GET /api/v1/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
 	mux.Handle("GET /api/v1/search", s.requireAuth(http.HandlerFunc(s.handleSearch)))
+
+	// 阅读链路：目录 / 正文 / 书架 / 进度
+	mux.Handle("GET /api/v1/sources/{id}/toc", s.requireAuth(http.HandlerFunc(s.handleTOC)))
+	mux.Handle("GET /api/v1/sources/{id}/chapters/{idx}", s.requireAuth(http.HandlerFunc(s.handleChapter)))
+	mux.Handle("GET /api/v1/shelf", s.requireAuth(http.HandlerFunc(s.handleShelfList)))
+	mux.Handle("POST /api/v1/shelf", s.requireAuth(http.HandlerFunc(s.handleShelfAdd)))
+	mux.Handle("DELETE /api/v1/shelf/{bookId}", s.requireAuth(http.HandlerFunc(s.handleShelfRemove)))
+	// 封面代理不吃 Bearer 头（<img> 带不了请求头），只做图片转发，内网地址在 handler 里挡住
+	mux.HandleFunc("GET /api/v1/img", s.handleImageProxy)
+	mux.Handle("GET /api/v1/progress/{bookId}", s.requireAuth(http.HandlerFunc(s.handleProgressGet)))
+	mux.Handle("PUT /api/v1/progress/{bookId}", s.requireAuth(http.HandlerFunc(s.handleProgressPut)))
 
 	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。
 	mux.Handle("POST /api/v1/sources/import", s.requireAdmin(s.handleSourceImport))

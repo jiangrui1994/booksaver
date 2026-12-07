@@ -1,0 +1,457 @@
+package api
+
+// 阅读链路：目录、正文、书架、进度。
+//
+// 三个设计取舍：
+// 1. **目录和正文都缓存到 SQLite**，按 book_sources 隔离。站点慢/被墙时，已读过的书仍然能读。
+// 2. **正文返回纯文本段落**，不把原始 HTML 丢给前端——站点里全是他家广告和推广链接。
+// 3. 抓取失败不写缓存，避免把"验证页"固化下来变成永久内容。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/booksaver/booksaver/internal/source/legado"
+	"github.com/booksaver/booksaver/internal/store"
+)
+
+const (
+	tocTimeout     = 30 * time.Second
+	chapterTimeout = 20 * time.Second
+	maxChapters    = 5000  // 超过这个数几乎必然是规则选到了整页链接
+	maxContentSize = 1 << 20 // 单章正文上限 1MB，防止把巨型页面塞进库
+)
+
+type tocChapter struct {
+	Idx    int    `json:"idx"`
+	Title  string `json:"title"`
+	Volume string `json:"volume,omitempty"`
+}
+
+type tocResponse struct {
+	BookSourceID int64        `json:"bookSourceId"`
+	BookID       int64        `json:"bookId"`
+	Title        string       `json:"title"`
+	Author       string       `json:"author,omitempty"`
+	Cover        string       `json:"cover,omitempty"`
+	Intro        string       `json:"intro,omitempty"`
+	Latest       string       `json:"latestChapter,omitempty"`
+	Chapters     []tocChapter `json:"chapters"`
+	Cached       bool         `json:"cached"`
+	ElapsedMS    int64        `json:"elapsedMs"`
+}
+
+// handleTOC 取目录：默认先看缓存，命中就直出；否则抓详情页 + 目录页并落库。
+func (s *Server) handleTOC(w http.ResponseWriter, r *http.Request) {
+	sourceID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	bookURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	bsParam, _ := strconv.ParseInt(r.URL.Query().Get("bsid"), 10, 64)
+	refresh := r.URL.Query().Get("refresh") == "1"
+	start := time.Now()
+
+	// 只给 bsid 也能开：书架里的书不用记着原始地址
+	if bookURL == "" && bsParam > 0 {
+		ref, err := s.st.GetBookSourceRef(r.Context(), bsParam)
+		if err != nil {
+			writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "这本书的来源记录不存在")
+			return
+		}
+		bookURL = ref.BookURL
+		if !refresh {
+			if resp, ok := s.loadCachedTOC(r.Context(), bsParam); ok {
+				resp.ElapsedMS = time.Since(start).Milliseconds()
+				writeJSON(w, http.StatusOK, resp)
+				return
+			}
+		}
+	}
+	if bookURL == "" {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "缺少书籍地址 url")
+		return
+	}
+
+	// 1. 缓存：同一 (源, 书籍地址) 已经有目录就直接用
+	if !refresh {
+		if bsID, _, err := s.st.LookupBookSource(r.Context(), sourceID, bookURL); err == nil {
+			if resp, ok := s.loadCachedTOC(r.Context(), bsID); ok {
+				resp.ElapsedMS = time.Since(start).Milliseconds()
+				writeJSON(w, http.StatusOK, resp)
+				return
+			}
+		}
+	}
+
+	// 2. 抓取
+	name, _, config, err := s.st.GetSourceConfig(r.Context(), sourceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "书源不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取书源失败")
+		return
+	}
+	src, perr := legado.ParseEntry(json.RawMessage(config))
+	if perr != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_SOURCE", "书源配置无法解析："+perr.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), tocTimeout)
+	defer cancel()
+
+	engine := legado.NewEngine()
+	detail, err := engine.BookInfo(ctx, &src, bookURL)
+	if err != nil {
+		slog.Debug("取详情失败", "source", name, "url", bookURL, "err", err)
+		writeErr(w, r, http.StatusBadGateway, "FETCH_FAILED", "打开书籍页失败："+err.Error())
+		return
+	}
+	chapters, err := engine.Toc(ctx, &src, detail.TocURL)
+	if err != nil {
+		writeErr(w, r, http.StatusBadGateway, "TOC_FAILED", "读取目录失败："+err.Error())
+		return
+	}
+	if len(chapters) == 0 {
+		writeErr(w, r, http.StatusBadGateway, "TOC_EMPTY", "目录是空的，通常是站点改版导致目录规则失配")
+		return
+	}
+	truncated := false
+	if len(chapters) > maxChapters {
+		chapters = chapters[:maxChapters]
+		truncated = true
+	}
+
+	title := firstNonEmpty(detail.Name, r.URL.Query().Get("title"), "未命名")
+	author := firstNonEmpty(detail.Author, r.URL.Query().Get("author"))
+
+	bsID, bookID, err := s.st.UpsertBookSource(ctx, sourceID, bookURL, title, author,
+		detail.CoverURL, detail.Intro, detail.LastChapter, len(chapters))
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "写入书籍记录失败")
+		return
+	}
+
+	rows := make([]store.ChapterRow, 0, len(chapters))
+	out := make([]tocChapter, 0, len(chapters))
+	for i, ch := range chapters {
+		idx := i + 1
+		rows = append(rows, store.ChapterRow{Idx: idx, Title: ch.Name, URL: ch.URL})
+		out = append(out, tocChapter{Idx: idx, Title: ch.Name})
+	}
+	if err := s.st.SaveChapters(ctx, bsID, rows); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "写入目录失败")
+		return
+	}
+
+	resp := tocResponse{
+		BookSourceID: bsID,
+		BookID:       bookID,
+		Title:        title,
+		Author:       author,
+		Cover:        detail.CoverURL,
+		Intro:        detail.Intro,
+		Latest:       detail.LastChapter,
+		Chapters:     out,
+		ElapsedMS:    time.Since(start).Milliseconds(),
+	}
+	if truncated {
+		// 目录过长只取前 N 章，明确告知前端，别让用户以为丢了章节
+		w.Header().Set("X-Toc-Truncated", "1")
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) loadCachedTOC(ctx context.Context, bsID int64) (tocResponse, bool) {
+	ref, err := s.st.GetBookSourceRef(ctx, bsID)
+	if err != nil {
+		return tocResponse{}, false
+	}
+	rows, err := s.st.ListChapters(ctx, bsID)
+	if err != nil || len(rows) == 0 {
+		return tocResponse{}, false
+	}
+	out := make([]tocChapter, 0, len(rows))
+	for _, c := range rows {
+		out = append(out, tocChapter{Idx: c.Idx, Title: c.Title, Volume: c.Volume})
+	}
+	return tocResponse{
+		BookSourceID: bsID,
+		BookID:       ref.BookID,
+		Title:        ref.Title,
+		Author:       ref.Author,
+		Cover:        ref.Cover,
+		Intro:        ref.Intro,
+		Latest:       ref.LatestChapter,
+		Chapters:     out,
+		Cached:       true,
+	}, true
+}
+
+type chapterResponse struct {
+	BookSourceID int64  `json:"bookSourceId"`
+	Idx          int    `json:"idx"`
+	Title        string `json:"title"`
+	Content      string `json:"content"`
+	Prev         int    `json:"prev"`
+	Next         int    `json:"next"`
+	Total        int    `json:"total"`
+	Cached       bool   `json:"cached"`
+	ElapsedMS    int64  `json:"elapsedMs"`
+}
+
+// handleChapter 取单章正文：缓存优先，未命中才回源抓取。
+func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
+	sourceID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	idx, err := strconv.Atoi(r.PathValue("idx"))
+	if err != nil || idx <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "章节序号不合法")
+		return
+	}
+	bsID, _ := strconv.ParseInt(r.URL.Query().Get("bsid"), 10, 64)
+	if bsID <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "缺少 bookSourceId（bsid）")
+		return
+	}
+	refresh := r.URL.Query().Get("refresh") == "1"
+	start := time.Now()
+
+	ref, err := s.st.GetBookSourceRef(r.Context(), bsID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "这本书在该源下没有目录记录，请先取目录")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取书籍记录失败")
+		return
+	}
+	if ref.SourceID != sourceID {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "bookSourceId 与书源不匹配")
+		return
+	}
+
+	ch, err := s.st.GetChapter(r.Context(), bsID, idx)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "章节不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取章节失败")
+		return
+	}
+
+	total := ref.ChapterCount
+	resp := chapterResponse{
+		BookSourceID: bsID, Idx: idx, Title: ch.Title, Total: total,
+		Prev: maxInt(0, idx-1), Next: nextInt(idx, total),
+	}
+
+	if !refresh {
+		if content, hit, err := s.st.GetChapterContent(r.Context(), bsID, idx); err == nil && hit {
+			resp.Content = content
+			resp.Cached = true
+			resp.ElapsedMS = time.Since(start).Milliseconds()
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+	}
+
+	_, _, config, err := s.st.GetSourceConfig(r.Context(), sourceID)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取书源失败")
+		return
+	}
+	src, perr := legado.ParseEntry(json.RawMessage(config))
+	if perr != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_SOURCE", "书源配置无法解析："+perr.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), chapterTimeout)
+	defer cancel()
+
+	content, err := legado.NewEngine().Content(ctx, &src, ch.URL)
+	if err != nil {
+		writeErr(w, r, http.StatusBadGateway, "FETCH_FAILED", "抓取正文失败："+err.Error())
+		return
+	}
+	content = cleanContent(content)
+	if content == "" {
+		writeErr(w, r, http.StatusBadGateway, "EMPTY_CONTENT", "正文是空的，可能是站点改版或规则失配")
+		return
+	}
+	if len(content) > maxContentSize {
+		content = content[:maxContentSize]
+		// 别把 UTF-8 字符切一半
+		for len(content) > 0 && !utf8.ValidString(content) {
+			content = content[:len(content)-1]
+		}
+	}
+	if err := s.st.SaveChapterContent(r.Context(), bsID, idx, content); err != nil {
+		slog.Warn("正文缓存写入失败", "bsid", bsID, "idx", idx, "err", err)
+	}
+
+	resp.Content = content
+	resp.ElapsedMS = time.Since(start).Milliseconds()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// cleanContent 把正文规整成可直接渲染的段落：多空行压成两行，去首尾空白。
+func cleanContent(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	lines := strings.Split(s, "\n")
+	out := make([]string, 0, len(lines))
+	blank := 0
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			blank++
+			if blank > 1 {
+				continue
+			}
+		} else {
+			blank = 0
+		}
+		out = append(out, ln)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+type shelfAddReq struct {
+	BookSourceID int64 `json:"bookSourceId"`
+}
+
+// handleShelfAdd 把一本书加入书架。书本身由 /toc 建档，这里只建书架关系。
+func (s *Server) handleShelfAdd(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	var req shelfAddReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.BookSourceID <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "缺少 bookSourceId")
+		return
+	}
+	ref, err := s.st.GetBookSourceRef(r.Context(), req.BookSourceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "书籍记录不存在，请先取目录")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取书籍失败")
+		return
+	}
+	if err := s.st.AddShelf(r.Context(), claims.UserID, ref.BookID); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "加入书架失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bookId": ref.BookID, "title": ref.Title})
+}
+
+func (s *Server) handleShelfList(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	items, err := s.st.ListShelf(r.Context(), claims.UserID)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取书架失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+}
+
+func (s *Server) handleShelfRemove(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	bookID, err := strconv.ParseInt(r.PathValue("bookId"), 10, 64)
+	if err != nil || bookID <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "书籍 ID 不合法")
+		return
+	}
+	if err := s.st.RemoveShelf(r.Context(), claims.UserID, bookID); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "移出书架失败")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleProgressGet(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	bookID, err := strconv.ParseInt(r.PathValue("bookId"), 10, 64)
+	if err != nil || bookID <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "书籍 ID 不合法")
+		return
+	}
+	bsID, idx, pct, err := s.st.GetProgress(r.Context(), claims.UserID, bookID)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取进度失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bookSourceId": bsID, "chapterIdx": idx, "scrollPct": pct})
+}
+
+type progressReq struct {
+	BookSourceID int64   `json:"bookSourceId"`
+	ChapterIdx   int     `json:"chapterIdx"`
+	ScrollPct    float64 `json:"scrollPct"`
+}
+
+func (s *Server) handleProgressPut(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	bookID, err := strconv.ParseInt(r.PathValue("bookId"), 10, 64)
+	if err != nil || bookID <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "书籍 ID 不合法")
+		return
+	}
+	var req progressReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体不是合法 JSON")
+		return
+	}
+	if err := s.st.SaveProgress(r.Context(), claims.UserID, bookID, req.BookSourceID, req.ChapterIdx, req.ScrollPct); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "保存进度失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "ID 不合法")
+		return 0, false
+	}
+	return id, true
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// nextInt 返回下一章序号；已经是最后一章时返回 0（前端据此禁用按钮）。
+func nextInt(idx, total int) int {
+	if total > 0 && idx >= total {
+		return 0
+	}
+	return idx + 1
+}

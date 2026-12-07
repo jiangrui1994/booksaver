@@ -174,18 +174,16 @@ func parseRegex(s string) *regexRule {
 	return r
 }
 
+// apply 执行清洗。语义按 Legado：`##pattern` 是删除匹配内容，
+// `##pattern##replacement` 是替换，第三段为 true 时只替换第一个。
+// 想抽分组要显式写 `##pattern##$1`，这一点和部分教程的描述不同，但以源站实际行为为准。
 func (r *regexRule) apply(s string) string {
 	re, err := regexp.Compile(r.pattern)
 	if err != nil {
 		return s
 	}
 	if !r.hasRepl {
-		// 只写正则：取第一个匹配的第 1 个分组，没有分组就当没匹配上
-		m := re.FindStringSubmatch(s)
-		if len(m) > 1 {
-			return m[1]
-		}
-		return ""
+		return re.ReplaceAllString(s, "")
 	}
 	if r.replaceFirst {
 		return replaceFirstString(re, s, r.repl)
@@ -228,7 +226,7 @@ func (d *Doc) evalOn(cur []node, raw string) []string {
 		vals = trimEmpty(vals)
 		if len(vals) > 0 {
 			if e.re != nil {
-				vals = applyRegex(vals, e.re)
+				vals = applyRegexWithBase(vals, e.re, d.Base)
 				vals = trimEmpty(vals)
 			}
 			if len(vals) > 0 {
@@ -272,9 +270,22 @@ func (d *Doc) evalSeg(cur []node, seg string) []string {
 	if seg == "" {
 		return nil
 	}
-	// 纯取值后缀（例如直接把上一步节点的 text 取出）
+	// 纯取值后缀：@text，或 Legado 里裸写的 text / href（目录规则常见）
 	if getter, ok := asGetter(seg); ok {
 		return collectValues(cur, getter)
+	}
+	if getter, ok := asBareGetter(seg); ok {
+		return collectValues(cur, getter)
+	}
+
+	kind, rest := splitPrefix(seg)
+
+	// CSS / JSON 支持 `@` 链式取值：.bookname@a@href 表示「先选 .bookname，再取里面 a 的 href」。
+	// Legado 的默认书源里这种写法非常普遍，只认末尾取值会直接选不到东西。
+	if kind == "css" || kind == "json" {
+		if steps := splitAtSign(rest); len(steps) > 1 {
+			return d.evalChain(cur, kind, steps)
+		}
 	}
 
 	nodes, getter := d.evalSelector(cur, seg)
@@ -286,6 +297,89 @@ func (d *Doc) evalSeg(cur []node, seg string) []string {
 		getter = &g
 	}
 	return collectValues(nodes, *getter)
+}
+
+// evalChain 按 `@` 分段求值：第 1 段是选择器，后续段要么是选择器、要么是取值后缀（只能出现在最后）。
+func (d *Doc) evalChain(cur []node, kind string, steps []string) []string {
+	nodes := cur
+	if head := strings.TrimSpace(steps[0]); head != "" {
+		nodes = d.selectWithIndex(kind, cur, head)
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	for _, step := range steps[1:] {
+		step = strings.TrimSpace(step)
+		if step == "" {
+			continue
+		}
+		if g, ok := asGetter("@" + step); ok {
+			return collectValues(nodes, g)
+		}
+		nodes = d.selectWithIndex(kind, nodes, step)
+		if len(nodes) == 0 {
+			return nil
+		}
+	}
+	return collectValues(nodes, valueGetter{kind: "text"})
+}
+
+func splitPrefix(seg string) (kind, rest string) {
+	switch {
+	case strings.HasPrefix(seg, "@css:"):
+		return "css", seg[len("@css:"):]
+	case strings.HasPrefix(seg, "@CSS:"):
+		return "css", seg[len("@CSS:"):]
+	case strings.HasPrefix(seg, "@xpath:"):
+		return "xpath", seg[len("@xpath:"):]
+	case strings.HasPrefix(seg, "@XPath:"):
+		return "xpath", seg[len("@XPath:"):]
+	case strings.HasPrefix(seg, "@json:"):
+		return "json", seg[len("@json:"):]
+	case strings.HasPrefix(seg, "$"):
+		return "json", seg
+	}
+	return "css", seg
+}
+
+// splitAtSign 按 @ 切分链式规则，跳过 attr:xxx 里的内容（attr: 本身不含 @，保持简单）。
+func splitAtSign(s string) []string {
+	if !strings.Contains(s, "@") {
+		return []string{s}
+	}
+	parts := strings.Split(s, "@")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, p)
+	}
+	return out
+}
+
+// selectWithIndex 对一个选择器（可能带 !n 下标）在当前节点集合上求值。
+func (d *Doc) selectWithIndex(kind string, cur []node, sel string) []node {
+	selA, index, selB := splitIndex(sel)
+	selA = strings.TrimSpace(selA)
+	selB = strings.TrimSpace(selB)
+
+	out := cur
+	if selA != "" {
+		out = d.applySelector(kind, cur, selA)
+	}
+	if index != -999 && len(out) > 0 {
+		i := index
+		if i < 0 {
+			i = len(out) + i
+		}
+		if i >= 0 && i < len(out) {
+			out = []node{out[i]}
+		} else {
+			out = nil
+		}
+	}
+	if selB != "" && len(out) > 0 {
+		out = d.applySelector(kind, out, selB)
+	}
+	return out
 }
 
 // valueGetter 描述取值方式。
@@ -323,27 +417,23 @@ func asGetter(seg string) (valueGetter, bool) {
 	return valueGetter{}, false
 }
 
+// asBareGetter 识别不带 @ 的裸取值名。Legado 的目录规则里 chapterName 常直接写 text、
+// chapterUrl 直接写 href，这类写法在 CSS 里当选择器毫无意义，按取值处理才符合预期。
+func asBareGetter(seg string) (valueGetter, bool) {
+	if strings.ContainsAny(seg, " .#[:>+~") {
+		return valueGetter{}, false
+	}
+	if getterNames[seg] {
+		return valueGetter{kind: seg}, true
+	}
+	return valueGetter{}, false
+}
+
 // evalSelector 拆出前缀与取值后缀，返回匹配到的节点。
 func (d *Doc) evalSelector(cur []node, seg string) ([]node, *valueGetter) {
-	kind := "css"
-	rest := seg
+	kind, rest := splitPrefix(seg)
 
-	switch {
-	case strings.HasPrefix(seg, "@css:"):
-		kind, rest = "css", seg[len("@css:"):]
-	case strings.HasPrefix(seg, "@CSS:"):
-		kind, rest = "css", seg[len("@CSS:"):]
-	case strings.HasPrefix(seg, "@xpath:"):
-		kind, rest = "xpath", seg[len("@xpath:"):]
-	case strings.HasPrefix(seg, "@XPath:"):
-		kind, rest = "xpath", seg[len("@XPath:"):]
-	case strings.HasPrefix(seg, "@json:"):
-		kind, rest = "json", seg[len("@json:"):]
-	case strings.HasPrefix(seg, "$"):
-		kind = "json"
-	}
-
-	// 取值后缀可以出现多次（@html@text 这种链式取值按最后一个算）
+	// 取值后缀可以出现在选择器末尾（@html / @attr:href / @text）
 	var getter *valueGetter
 	if idx := lastGetterIndex(rest, kind); idx >= 0 {
 		if g, ok := asGetter(rest[idx:]); ok {
@@ -351,32 +441,7 @@ func (d *Doc) evalSelector(cur []node, seg string) ([]node, *valueGetter) {
 			rest = rest[:idx]
 		}
 	}
-
-	// 下标 !n 可以出现在选择器中间：`.item!0 h3 a` 表示「第 0 个 item 的标题」
-	selA, index, selB := splitIndex(rest)
-
-	selA = strings.TrimSpace(selA)
-	selB = strings.TrimSpace(selB)
-
-	out := cur
-	if selA != "" {
-		out = d.applySelector(kind, cur, selA)
-	}
-	if index != -999 && len(out) > 0 {
-		i := index
-		if i < 0 {
-			i = len(out) + i
-		}
-		if i >= 0 && i < len(out) {
-			out = []node{out[i]}
-		} else {
-			out = nil
-		}
-	}
-	if selB != "" && len(out) > 0 {
-		out = d.applySelector(kind, out, selB)
-	}
-	return out, getter
+	return d.selectWithIndex(kind, cur, rest), getter
 }
 
 // splitIndex 拆出选择器里的 !n 下标，返回 前段、下标、后段。
@@ -449,7 +514,15 @@ func (d *Doc) selectCSS(n node, sel string) []node {
 	if root == nil {
 		return nil
 	}
-	matcher, err := cascadia.Compile(sel)
+
+	// jsoup 风格的扩展选择器 cascadia 不认识，先摘出来自己过滤：
+	//   [href~=/[^/]+/\d+.htm]  属性正则
+	//   span:contains(作者：)     文本包含
+	clean, filter := preprocessSelector(sel)
+	if clean == "" {
+		clean = "*"
+	}
+	matcher, err := cascadia.Compile(clean)
 	if err != nil {
 		return nil
 	}
@@ -458,11 +531,127 @@ func (d *Doc) selectCSS(n node, sel string) []node {
 		// 部分规则会从列表项向上找父级，退一步用整篇文档兜底
 		matched = matcher.MatchAll(d.root)
 	}
+
 	out := make([]node, 0, len(matched))
 	for _, m := range matched {
+		if !filter.match(m) {
+			continue
+		}
 		out = append(out, node{doc: d, h: m})
 	}
 	return out
+}
+
+// attrRegex 对应 jsoup 的 [attr~=regex]。
+type attrRegex struct {
+	name string
+	re   *regexp.Regexp
+}
+
+// selFilter 是从选择器里摘出来的、cascadia 表达不了的条件。
+type selFilter struct {
+	attrs    []attrRegex
+	contains []string
+}
+
+func (f selFilter) match(n *html.Node) bool {
+	for _, c := range f.attrs {
+		if !c.re.MatchString(attr(n, c.name)) {
+			return false
+		}
+	}
+	for _, text := range f.contains {
+		if !strings.Contains(textOf(n), text) {
+			return false
+		}
+	}
+	return true
+}
+
+// preprocessSelector 抽出扩展条件，返回可交给 cascadia 的剩余选择器。
+func preprocessSelector(sel string) (string, selFilter) {
+	var f selFilter
+	var out strings.Builder
+
+	for i := 0; i < len(sel); {
+		switch {
+		case sel[i] == '[':
+			end := matchBracket(sel, i)
+			if end < 0 {
+				out.WriteByte(sel[i])
+				i++
+				continue
+			}
+			body := sel[i+1 : end]
+			if k := strings.Index(body, "~="); k > 0 {
+				if re, err := regexp.Compile(body[k+2:]); err == nil {
+					f.attrs = append(f.attrs, attrRegex{name: strings.TrimSpace(body[:k]), re: re})
+					i = end + 1
+					continue
+				}
+			}
+			out.WriteString(sel[i : end+1])
+			i = end + 1
+
+		case strings.HasPrefix(sel[i:], ":contains("):
+			start := i + len(":contains(")
+			end := matchParen(sel, start)
+			if end < 0 {
+				out.WriteString(sel[i:])
+				return out.String(), f
+			}
+			f.contains = append(f.contains, unquote(strings.TrimSpace(sel[start:end])))
+			i = end + 1
+			// ), 后面紧跟的伪类保持原样
+
+		default:
+			out.WriteByte(sel[i])
+			i++
+		}
+	}
+	return strings.TrimSpace(out.String()), f
+}
+
+// matchBracket 找与 s[start]=='[' 配对的 ']'，正则里的 [ ] 会成对出现，深度能正确回零。
+func matchBracket(s string, start int) int {
+	depth := 0
+	for i := start; i < len(s); i++ {
+		switch s[i] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func matchParen(s string, start int) int {
+	depth := 1
+	for i := start; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func unquote(s string) string {
+	if len(s) >= 2 {
+		if (s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"') {
+			return s[1 : len(s)-1]
+		}
+	}
+	return s
 }
 
 func (d *Doc) selectXPath(n node, exprStr string) []node {
@@ -624,6 +813,11 @@ func text(n *html.Node) string {
 	return cleanText(b.String())
 }
 
+// textOf 折叠成单行，用于 :contains 判断。
+func textOf(n *html.Node) string {
+	return CollapseSpace(text(n))
+}
+
 func writeText(n *html.Node, b *strings.Builder) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		switch c.Type {
@@ -723,6 +917,17 @@ func applyRegex(vals []string, r *regexRule) []string {
 		out = append(out, r.apply(v))
 	}
 	return out
+}
+
+// applyRegexWithBase 先展开 {{baseUrl}} 再清洗。正文规则里常用它把站点自己的
+// 推广前缀（"最新网址：xxx"、"请记住本站域名 xxx"）整段删掉，不展开会一条也匹配不到。
+func applyRegexWithBase(vals []string, r *regexRule, base string) []string {
+	if base == "" || !strings.Contains(r.pattern, "{{baseUrl}}") {
+		return applyRegex(vals, r)
+	}
+	rule := *r
+	rule.pattern = strings.ReplaceAll(rule.pattern, "{{baseUrl}}", regexp.QuoteMeta(base))
+	return applyRegex(vals, &rule)
 }
 
 func replaceAllString(re *regexp.Regexp, s, repl string) string {

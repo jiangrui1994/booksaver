@@ -30,12 +30,14 @@ type bookHit struct {
 }
 
 type sourceHit struct {
+	SourceID      int64  `json:"sourceId"` // 阅读入口需要它去取目录
 	SourceName    string `json:"sourceName"`
 	LatestChapter string `json:"latestChapter,omitempty"`
 	BookURL       string `json:"bookUrl,omitempty"`
 }
 
 type sourceResult struct {
+	id    int64
 	name  string
 	books []legado.BookItem
 	err   error
@@ -103,14 +105,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 			parsed, err := legado.ParseEntry(json.RawMessage(src.Config))
 			if err != nil {
-				results <- sourceResult{name: src.Name, err: err}
+				results <- sourceResult{id: src.ID, name: src.Name, err: err}
 				return
 			}
 			sctx, scancel := context.WithTimeout(ctx, searchPerSource)
 			defer scancel()
 
 			books, err := engine.Search(sctx, &parsed, q, 1)
-			results <- sourceResult{name: src.Name, books: books, err: err}
+			results <- sourceResult{id: src.ID, name: src.Name, books: books, err: err}
 		}()
 	}
 
@@ -165,6 +167,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			if !dup {
 				hit.Sources = append(hit.Sources, sourceHit{
+					SourceID:      res.id,
 					SourceName:    res.name,
 					LatestChapter: b.LatestChapter,
 					BookURL:       b.BookURL,

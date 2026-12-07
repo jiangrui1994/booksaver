@@ -99,11 +99,26 @@ const routes = {
   search: '/?q=' + encodeURIComponent('诡秘之主'),
   sources: '/sources',
   'source-debug': '/sources?debug=' + (process.env.SHOT_DEBUG_ID || '1213'),
+  shelf: '/shelf',
+  reader:
+    '/read?source=' +
+    (process.env.SHOT_SOURCE_ID || '1213') +
+    '&bsid=' +
+    (process.env.SHOT_BS_ID || '1') +
+    '&title=' +
+    encodeURIComponent('诡秘之主'),
+  'reader-toc':
+    '/read?source=' +
+    (process.env.SHOT_SOURCE_ID || '1213') +
+    '&bsid=' +
+    (process.env.SHOT_BS_ID || '1') +
+    '&title=' +
+    encodeURIComponent('诡秘之主'),
   login: '/login'
 }
 
 // 搜索页真的会并发打真实站点，要等流式结果落定
-const waits = { search: 14000, 'source-debug': 5000 }
+const waits = { search: 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, shelf: 3000 }
 
 for (const name of shots) {
   const key = name.replace(/\.png$/, '').replace(/^app-/, '')
@@ -115,6 +130,13 @@ for (const name of shots) {
       expression: 'window.scrollTo(0, document.body.scrollHeight)'
     })
     await sleep(400)
+  }
+  // 阅读页带目录抽屉的版本：点一下「目录」按钮
+  if (key === 'reader-toc') {
+    await send('Runtime.evaluate', {
+      expression: "document.querySelector('.toc-btn')?.click()"
+    })
+    await sleep(900)
   }
   const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   writeFileSync(`${outDir}\\${name}`, Buffer.from(data, 'base64'))

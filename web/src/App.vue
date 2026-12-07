@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import HealthBar from './components/HealthBar.vue'
 import { getUser, setToken, setUser } from './api/client'
 
 const router = useRouter()
+const route = useRoute()
+// 阅读页要沉浸式：藏掉全站导航，把整屏留给正文
+const isReader = computed(() => route.name === 'reader')
 const isAdmin = computed(() => getUser()?.role === 'admin')
 
 function logout() {
@@ -16,7 +19,7 @@ function logout() {
 
 <template>
   <div class="shell">
-    <header class="nav">
+    <header v-if="!isReader" class="nav">
       <div class="nav-inner">
         <RouterLink class="brand" to="/">
           <span class="brand-mark">书</span>
@@ -26,8 +29,8 @@ function logout() {
 
         <nav class="nav-links">
           <RouterLink to="/">找书</RouterLink>
+          <RouterLink to="/shelf">书架</RouterLink>
           <RouterLink v-if="isAdmin" to="/sources">来源</RouterLink>
-          <a class="disabled" title="M2 上线">书架</a>
           <a class="disabled" title="M3 上线">网盘</a>
         </nav>
 
@@ -38,7 +41,7 @@ function logout() {
       </div>
     </header>
 
-    <main class="main">
+    <main class="main" :class="{ bare: isReader }">
       <RouterView />
     </main>
   </div>
@@ -151,5 +154,11 @@ function logout() {
   width: 100%;
   margin: 0 auto;
   padding: var(--sp-10) var(--sp-6) var(--sp-14);
+}
+
+/* 阅读页：外层不再留白，整屏交给 ReaderPage */
+.main.bare {
+  max-width: none;
+  padding: 0;
 }
 </style>

@@ -164,6 +164,71 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (*User, err
 	return scanUser(row)
 }
 
+// ListUsers 按 id 升序列出账号，供 CLI 查看（不含密码哈希的使用场景也一并返回，调用方自行忽略）。
+func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, username, password_hash, role, status, created_at FROM users ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]User, 0, 8)
+	for rows.Next() {
+		var u User
+		var created int64
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &created); err != nil {
+			return nil, err
+		}
+		u.CreatedAt = time.Unix(created, 0)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// SetPassword 改密码。返回 ErrNotFound 表示账号不存在。
+// 顺带吊销该用户所有未过期的 refresh token——改密码的语义就是"把别处的登录踢下线"。
+func (s *Store) SetPassword(ctx context.Context, username, hash string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE username = ?`, hash, username)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE refresh_tokens SET revoked = 1 WHERE user_id = (SELECT id FROM users WHERE username = ?)`, username); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetStatus 启用/停用账号（'active' / 'disabled'）。
+func (s *Store) SetStatus(ctx context.Context, username, status string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE users SET status = ? WHERE username = ?`, status, username)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) UserByID(ctx context.Context, id int64) (*User, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, username, password_hash, role, status, created_at FROM users WHERE id = ?`, id)

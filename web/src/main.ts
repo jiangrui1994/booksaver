@@ -9,6 +9,8 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'search', component: () => import('./pages/SearchPage.vue') },
+    { path: '/shelf', name: 'shelf', component: () => import('./pages/ShelfPage.vue') },
+    { path: '/read', name: 'reader', component: () => import('./pages/ReaderPage.vue') },
     { path: '/sources', name: 'sources', component: () => import('./pages/SourcesPage.vue') },
     { path: '/login', name: 'login', component: () => import('./pages/LoginPage.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' }

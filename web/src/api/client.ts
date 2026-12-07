@@ -87,7 +87,7 @@ export interface SearchBook {
   author?: string
   cover?: string
   intro?: string
-  sources: { sourceName: string; latestChapter?: string; bookUrl?: string }[]
+  sources: { sourceId: number; sourceName: string; latestChapter?: string; bookUrl?: string }[]
 }
 
 export interface SearchEvent {
@@ -286,6 +286,112 @@ export interface DebugTrace {
 /** 单源调试：看请求、原文预览、解析结果 */
 export function sourceDebug(id: number, q: string) {
   return request<DebugTrace>(`/api/v1/sources/${id}/debug?q=${encodeURIComponent(q)}`)
+}
+
+export interface SourceHit {
+  sourceId: number
+  sourceName: string
+  latestChapter?: string
+  bookUrl?: string
+}
+
+export interface TocChapter {
+  idx: number
+  title: string
+  volume?: string
+}
+
+export interface TocResponse {
+  bookSourceId: number
+  bookId: number
+  title: string
+  author?: string
+  cover?: string
+  intro?: string
+  latestChapter?: string
+  chapters: TocChapter[]
+  cached: boolean
+  elapsedMs: number
+}
+
+export interface ChapterResponse {
+  bookSourceId: number
+  idx: number
+  title: string
+  content: string
+  prev: number
+  next: number
+  total: number
+  cached: boolean
+  elapsedMs: number
+}
+
+/** 取目录（服务器会按需缓存到本地库，第二回就是秒开）。url 与 bsid 给一个即可 */
+export function fetchToc(sourceId: number, opts: { url?: string; bsid?: number; refresh?: boolean }) {
+  const q = new URLSearchParams()
+  if (opts.url) q.set('url', opts.url)
+  if (opts.bsid) q.set('bsid', String(opts.bsid))
+  if (opts.refresh) q.set('refresh', '1')
+  return request<TocResponse>(`/api/v1/sources/${sourceId}/toc?${q.toString()}`)
+}
+
+export function fetchChapter(sourceId: number, bookSourceId: number, idx: number, refresh = false) {
+  const q = new URLSearchParams({ bsid: String(bookSourceId) })
+  if (refresh) q.set('refresh', '1')
+  return request<ChapterResponse>(`/api/v1/sources/${sourceId}/chapters/${idx}?${q.toString()}`)
+}
+
+export function addToShelf(bookSourceId: number) {
+  return request<{ bookId: number; title: string }>('/api/v1/shelf', {
+    method: 'POST',
+    body: JSON.stringify({ bookSourceId })
+  })
+}
+
+export interface ShelfItem {
+  bookSourceId: number
+  bookId: number
+  sourceId: number
+  bookUrl?: string
+  title: string
+  author?: string
+  cover?: string
+  intro?: string
+  latestChapter?: string
+  chapterCount: number
+  chapterIdx: number
+  scrollPct: number
+  sourceName: string
+  addedAt: string
+  lastReadAt?: string
+}
+
+export function fetchShelf() {
+  return request<{ items: ShelfItem[]; total: number }>('/api/v1/shelf')
+}
+
+export function removeFromShelf(bookId: number) {
+  return request<void>(`/api/v1/shelf/${bookId}`, { method: 'DELETE' })
+}
+
+export function getProgress(bookId: number) {
+  return request<{ bookSourceId: number; chapterIdx: number; scrollPct: number }>(
+    `/api/v1/progress/${bookId}`
+  )
+}
+
+export function saveProgress(bookId: number, body: { bookSourceId: number; chapterIdx: number; scrollPct: number }) {
+  return request<{ ok: boolean }>(`/api/v1/progress/${bookId}`, {
+    method: 'PUT',
+    body: JSON.stringify(body)
+  })
+}
+
+/** 源站封面基本都有防盗链，走服务端代理取图 */
+export function imgUrl(url?: string) {
+  if (!url) return ''
+  if (url.startsWith('data:') || url.startsWith('/api/')) return url
+  return `/api/v1/img?u=${encodeURIComponent(url)}`
 }
 
 export function sourceToggle(id: number, enabled: boolean) {
