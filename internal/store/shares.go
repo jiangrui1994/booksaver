@@ -1,0 +1,152 @@
+package store
+
+// 网盘分享库（share_links）。定位很明确：这不是抓取器，而是**索引**——
+// 频道/群里流转的夸克分享链接先被人（或后续的 TG 抓取器）灌进来，
+// 搜索时它和书源并联，同一本书合并成一张卡：能读的读，能转的转。
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"time"
+)
+
+// ShareLink 是一条网盘分享。
+type ShareLink struct {
+	ID        int64
+	Title     string
+	Author    string
+	URL       string
+	Passcode  string
+	DriveType string
+	SizeText  string
+	Note      string
+	CreatedAt time.Time
+}
+
+// UpsertShares 幂等写入：同一个 url 重复导入只更新标题/提取码，不重复计数。
+func (s *Store) UpsertShares(ctx context.Context, items []ShareLink) (int, error) {
+	if len(items) == 0 {
+		return 0, nil
+	}
+	now := time.Now().Unix()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO share_links (title, author, url, passcode, drive_type, size_text, note, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(url) DO UPDATE SET
+			title = excluded.title,
+			author = CASE WHEN excluded.author <> '' THEN excluded.author ELSE share_links.author END,
+			passcode = CASE WHEN excluded.passcode <> '' THEN excluded.passcode ELSE share_links.passcode END,
+			size_text = CASE WHEN excluded.size_text <> '' THEN excluded.size_text ELSE share_links.size_text END,
+			updated_at = excluded.updated_at`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	n := 0
+	for _, it := range items {
+		dt := it.DriveType
+		if dt == "" {
+			dt = "quark"
+		}
+		if _, err := stmt.ExecContext(ctx, it.Title, it.Author, it.URL, it.Passcode, dt, it.SizeText, it.Note, now, now); err != nil {
+			return n, err
+		}
+		n++
+	}
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// SearchShares 按书名/作者做子串匹配。几百到几万条的规模，LIKE 足够；
+// 真到十万级再换 FTS5，不提前上复杂度。
+func (s *Store) SearchShares(ctx context.Context, q string, limit int) ([]ShareLink, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return nil, nil
+	}
+	like := "%" + escapeLike(q) + "%"
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, title, COALESCE(author,''), url, COALESCE(passcode,''), drive_type,
+		       COALESCE(size_text,''), COALESCE(note,''), COALESCE(created_at,0)
+		FROM share_links
+		WHERE title LIKE ? ESCAPE '\' OR author LIKE ? ESCAPE '\'
+		ORDER BY id DESC LIMIT ?`, like, like, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanShares(rows)
+}
+
+// ListShares 给管理页用：不传 q 就是最近导入的一批。
+func (s *Store) ListShares(ctx context.Context, q string, limit int) ([]ShareLink, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q = strings.TrimSpace(q)
+	if q == "" {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT id, title, COALESCE(author,''), url, COALESCE(passcode,''), drive_type,
+			       COALESCE(size_text,''), COALESCE(note,''), COALESCE(created_at,0)
+			FROM share_links ORDER BY id DESC LIMIT ?`, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		return scanShares(rows)
+	}
+	return s.SearchShares(ctx, q, limit)
+}
+
+func (s *Store) DeleteShare(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM share_links WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CountShares(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_links`).Scan(&n)
+	return n, err
+}
+
+func scanShares(rows *sql.Rows) ([]ShareLink, error) {
+	out := make([]ShareLink, 0, 16)
+	for rows.Next() {
+		var it ShareLink
+		var created int64
+		if err := rows.Scan(&it.ID, &it.Title, &it.Author, &it.URL, &it.Passcode,
+			&it.DriveType, &it.SizeText, &it.Note, &created); err != nil {
+			return nil, err
+		}
+		it.CreatedAt = time.Unix(created, 0)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// escapeLike 把用户输入里的 % _ \ 转义，避免「搜 % 全命中」。
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	s = strings.ReplaceAll(s, "%", "\\%")
+	s = strings.ReplaceAll(s, "_", "\\_")
+	return s
+}

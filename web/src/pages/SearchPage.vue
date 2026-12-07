@@ -115,6 +115,10 @@ function mergeBooks(prev: SearchBook[], incoming: SearchBook[], keyword: string)
     }
     if (!old.cover && b.cover) old.cover = b.cover
     if (!old.author && b.author) old.author = b.author
+    if (!old.shareUrl && b.shareUrl) {
+      old.shareUrl = b.shareUrl
+      old.passcode = b.passcode
+    }
   }
   return [...map.values()].sort((a, b) => score(b, keyword) - score(a, keyword))
 }

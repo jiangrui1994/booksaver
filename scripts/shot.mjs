@@ -106,6 +106,7 @@ const routes = {
   tasks: '/tasks',
   'tasks-missing': '/tasks',
   drives: '/drives',
+  shares: '/shares',
   'drives-preview': '/drives',
   'drives-bind': '/drives',
   reader:

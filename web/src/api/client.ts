@@ -518,6 +518,44 @@ export interface TransferJob {
   result?: { files?: number; names?: string[]; toDir?: string; shareTitle?: string }
 }
 
+export interface ShareRow {
+  id: number
+  title: string
+  author: string
+  url: string
+  passcode: string
+  driveType: string
+  size: string
+  note: string
+  createdAt: number
+}
+
+export interface ShareImportResult {
+  imported: number
+  skipped: number
+  errors: { line: number; reason: string; raw: string }[]
+  total: number
+}
+
+/** 导入网盘分享：贴 JSON 或「标题 | 链接 | 码」的行都行 */
+export function importShares(text: string) {
+  return request<ShareImportResult>('/api/v1/shares/import', {
+    method: 'POST',
+    body: JSON.stringify({ text })
+  })
+}
+
+export function listShares(q = '', limit = 50) {
+  const qs = new URLSearchParams()
+  if (q) qs.set('q', q)
+  qs.set('limit', String(limit))
+  return request<{ items: ShareRow[]; total: number }>('/api/v1/shares?' + qs.toString())
+}
+
+export function deleteShare(id: number) {
+  return request<{ ok: boolean }>(`/api/v1/shares/${id}`, { method: 'DELETE' })
+}
+
 export interface ShareItem {
   fid: string
   name: string

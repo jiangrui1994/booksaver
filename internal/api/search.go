@@ -84,7 +84,10 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 		return
 	}
-	if len(sources) == 0 {
+
+	// 网盘分享库是本地索引，没有网络开销：先查出来，结果可以立刻推给用户。
+	shares, _ := s.st.SearchShares(r.Context(), q, 20)
+	if len(sources) == 0 && len(shares) == 0 {
 		writeEvent(w, "partial", map[string]any{"query": q, "stage": "no_adapter", "books": []any{}})
 		writeEvent(w, "done", map[string]any{"query": q, "total": 0, "elapsedMs": time.Since(start).Milliseconds()})
 		flusher.Flush()
@@ -128,6 +131,45 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	failed := 0
 	logged := 0
 
+	// 分享库命中的书先立成卡：这部分是本地索引，不用等书源。
+	// 同一个 key 的书源结果稍后落到同一张卡上，就成了「又能读、又能转」。
+	shareByTitle := make(map[string]string, len(shares))
+	if len(shares) > 0 {
+		seed := make([]*bookHit, 0, len(shares))
+		for _, sl := range shares {
+			key := normalizeName(sl.Title) + "|" + normalizeName(sl.Author)
+			hit, ok := agg[key]
+			if !ok {
+				hit = &bookHit{Key: key, Title: sl.Title, Author: sl.Author}
+				agg[key] = hit
+				order = append(order, key)
+			}
+			if hit.ShareURL == "" {
+				hit.ShareURL, hit.Passcode = sl.URL, sl.Passcode
+			}
+			// 分享的标题通常带「全本+番外」这类后缀，作者也常空着。
+			// 记一份「书名 → key」，书源结果按书名并进来，避免同一本书出两张卡。
+			if t := normalizeName(sl.Title); t != "" {
+				if _, dup := shareByTitle[t]; !dup {
+					shareByTitle[t] = key
+				}
+			}
+			dup := false
+			for _, ex := range hit.Sources {
+				if ex.SourceName == "网盘分享" {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				hit.Sources = append(hit.Sources, sourceHit{SourceName: "网盘分享"})
+			}
+			seed = append(seed, hit)
+		}
+		writeEvent(w, "partial", map[string]any{"query": q, "books": seed})
+		flusher.Flush()
+	}
+
 	collect := func(res sourceResult) []*bookHit {
 		if res.err != nil {
 			failed++
@@ -145,6 +187,10 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		changed := make([]*bookHit, 0, len(res.books))
 		for _, b := range res.books {
 			key := bookKey(b)
+			// 书名能对上分享卡时，并进那张卡：左能读、右能转，一张卡说清楚。
+			if sk, ok := shareByTitle[normalizeName(b.Name)]; ok {
+				key = sk
+			}
 			hit, ok := agg[key]
 			if !ok {
 				hit = &bookHit{
@@ -156,6 +202,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 				}
 				agg[key] = hit
 				order = append(order, key)
+			}
+			if hit.Author == "" {
+				hit.Author = b.Author
 			}
 			if hit.Cover == "" {
 				hit.Cover = b.CoverURL

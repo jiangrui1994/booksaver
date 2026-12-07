@@ -32,6 +32,7 @@ function logout() {
           <RouterLink to="/shelf">书架</RouterLink>
           <RouterLink to="/tasks">任务</RouterLink>
           <RouterLink to="/drives">网盘</RouterLink>
+          <RouterLink v-if="isAdmin" to="/shares">分享库</RouterLink>
           <RouterLink v-if="isAdmin" to="/sources">来源</RouterLink>
         </nav>
 

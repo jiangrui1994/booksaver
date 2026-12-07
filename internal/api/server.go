@@ -72,6 +72,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/transfers/preview", s.requireAuth(http.HandlerFunc(s.handleTransferPreview)))
 	mux.Handle("GET /api/v1/transfers/{id}", s.requireAuth(http.HandlerFunc(s.handleTransferGet)))
 
+	// 网盘分享库：搜索时和书源并联，给结果补 shareUrl。写操作只给管理员。
+	mux.Handle("POST /api/v1/shares/import", s.requireAdmin(s.handleShareImport))
+	mux.Handle("GET /api/v1/shares", s.requireAdmin(s.handleShareList))
+	mux.Handle("DELETE /api/v1/shares/{id}", s.requireAdmin(s.handleShareDelete))
+
 	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。
 	mux.Handle("POST /api/v1/sources/import", s.requireAdmin(s.handleSourceImport))
 	mux.Handle("GET /api/v1/sources", s.requireAdmin(s.handleSourceList))
