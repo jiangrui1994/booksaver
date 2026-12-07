@@ -172,8 +172,8 @@ onBeforeUnmount(() => {
     <article v-for="j in shown" :key="j.jobId" class="row">
       <div class="line1">
         <h3 class="title">
-          {{ j.title || '（已删除的书）' }}
-          <span class="fmt">{{ (j.format || '').toUpperCase() }}</span>
+          {{ j.title || (j.type === 'transfer' ? '（分享已失效）' : '（已删除的书）') }}
+          <span class="fmt">{{ j.type === 'transfer' ? '转存' : (j.format || '').toUpperCase() }}</span>
         </h3>
         <span class="st" :class="j.status">{{ statusText(j) }}</span>
       </div>
@@ -182,7 +182,14 @@ onBeforeUnmount(() => {
         <i :style="{ width: Math.max(4, j.progress) + '%' }" />
       </div>
 
-      <p class="stats">
+      <p v-if="j.type === 'transfer'" class="stats">
+        <span>网盘 <b>{{ j.driveType || 'quark' }}</b></span>
+        <span>文件 <b class="num">{{ j.files || 0 }}</b></span>
+        <span v-if="j.toDir">目录 <b>{{ j.toDir }}</b></span>
+        <span v-if="j.elapsedMs">耗时 <b class="num">{{ (j.elapsedMs / 1000).toFixed(1) }}s</b></span>
+      </p>
+
+      <p v-else class="stats">
         <span>共 <b class="num">{{ j.chapters || 0 }}</b> 章</span>
         <span>写入 <b class="num">{{ j.written || 0 }}</b></span>
         <span :class="{ hot: j.stitched > 0 }">缝合 <b class="num">{{ j.stitched || 0 }}</b></span>

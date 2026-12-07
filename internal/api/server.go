@@ -63,6 +63,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/jobs", s.requireAuth(http.HandlerFunc(s.handleJobsList)))
 	mux.Handle("DELETE /api/v1/jobs/{id}", s.requireAuth(http.HandlerFunc(s.handleJobDelete)))
 
+	// 网盘：绑定账号、体检、转存（转存是任务化的，查进度走 /transfers/{id}）
+	mux.Handle("POST /api/v1/drives", s.requireAuth(http.HandlerFunc(s.handleDriveBind)))
+	mux.Handle("GET /api/v1/drives", s.requireAuth(http.HandlerFunc(s.handleDriveList)))
+	mux.Handle("POST /api/v1/drives/{id}/check", s.requireAuth(http.HandlerFunc(s.handleDriveCheck)))
+	mux.Handle("DELETE /api/v1/drives/{id}", s.requireAuth(http.HandlerFunc(s.handleDriveDelete)))
+	mux.Handle("POST /api/v1/transfers", s.requireAuth(http.HandlerFunc(s.handleTransferCreate)))
+	mux.Handle("GET /api/v1/transfers/{id}", s.requireAuth(http.HandlerFunc(s.handleTransferGet)))
+
 	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。
 	mux.Handle("POST /api/v1/sources/import", s.requireAdmin(s.handleSourceImport))
 	mux.Handle("GET /api/v1/sources", s.requireAdmin(s.handleSourceList))

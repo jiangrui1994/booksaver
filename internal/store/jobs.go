@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const JobTypeExport = "export"
+const (
+	JobTypeExport   = "export"
+	JobTypeTransfer = "transfer"
+)
 
 // JobRow 是一条任务记录。
 type JobRow struct {
@@ -134,7 +137,7 @@ func (s *Store) FailStaleJobs(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE jobs SET status = 'failed', error_code = 'INTERRUPTED',
 		       error_msg = '服务重启，任务中断', finished_at = ?
-		WHERE status IN ('queued','running') AND type = ?`, time.Now().Unix(), JobTypeExport)
+		WHERE status IN ('queued','running') AND type IN (?, ?)`, time.Now().Unix(), JobTypeExport, JobTypeTransfer)
 	if err != nil {
 		return 0, err
 	}

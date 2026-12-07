@@ -423,6 +423,11 @@ export interface JobRow {
   stitched: number
   remaining: number
   failedTitles?: string[]
+  files?: number
+  names?: string[]
+  toDir?: string
+  driveType?: string
+  shareTitle?: string
   fileName?: string
   fileSize?: number
   downloadUrl?: string
@@ -468,6 +473,62 @@ export function fetchJobs(limit = 20) {
 
 export function deleteJob(jobId: number) {
   return request<{ ok: boolean }>(`/api/v1/jobs/${jobId}`, { method: 'DELETE' })
+}
+
+/** 网盘账号（cookie 永不返回，只有体检结果） */
+export interface DriveAccount {
+  id: number
+  type: string
+  nickname: string
+  quotaUsed: number
+  quotaTotal: number
+  status: 'ok' | 'expired' | 'unknown'
+  createdAt?: number
+  checkedAt?: number
+}
+
+export function listDrives() {
+  return request<{ items: DriveAccount[]; mock: boolean }>('/api/v1/drives')
+}
+
+export function bindDrive(type: string, cookie: string) {
+  return request<{ id: number; nickname: string; quotaUsed: number; quotaTotal: number; member: string }>(
+    '/api/v1/drives',
+    { method: 'POST', body: JSON.stringify({ type, cookie }) }
+  )
+}
+
+export function checkDrive(id: number) {
+  return request<DriveAccount>(`/api/v1/drives/${id}/check`, { method: 'POST' })
+}
+
+export function deleteDrive(id: number) {
+  return request<{ ok: boolean }>(`/api/v1/drives/${id}`, { method: 'DELETE' })
+}
+
+export interface TransferJob {
+  jobId: number
+  status: 'queued' | 'running' | 'done' | 'failed'
+  progress: number
+  errorCode?: string
+  error?: string
+  result?: { files?: number; names?: string[]; toDir?: string; shareTitle?: string }
+}
+
+export function createTransfer(body: {
+  driveId: number
+  shareUrl: string
+  passcode: string
+  toDir: string
+}) {
+  return request<{ jobId: number; status: string }>('/api/v1/transfers', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  })
+}
+
+export function fetchTransfer(jobId: number) {
+  return request<TransferJob>(`/api/v1/transfers/${jobId}`)
 }
 
 /** 源站封面基本都有防盗链，走服务端代理取图 */

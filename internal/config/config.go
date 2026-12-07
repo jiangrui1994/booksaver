@@ -18,6 +18,9 @@ type Config struct {
 	AllowRegister bool
 	LogLevel      string
 	WebDir        string // 开发时从磁盘读前端；为空则用内嵌资源
+	// DriveMock 打开后网盘转存走本地假实现：不连夸克、写文件到 data/mockdrive。
+	// 用于跑通链路和演示，生产别开。
+	DriveMock bool
 }
 
 const devSecret = "dev-insecure-secret-change-me-32bytes!"
@@ -32,6 +35,7 @@ func Load() (*Config, error) {
 		AllowRegister: envBool("BOOKSAVER_ALLOW_REGISTER", false),
 		LogLevel:      env("BOOKSAVER_LOG_LEVEL", "info"),
 		WebDir:        os.Getenv("BOOKSAVER_WEB_DIR"),
+		DriveMock:     envBool("BOOKSAVER_DRIVE_MOCK", false),
 	}
 	if c.Secret == "" {
 		c.Secret = devSecret

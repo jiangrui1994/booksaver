@@ -102,6 +102,7 @@ const routes = {
   shelf: '/shelf',
   tasks: '/tasks',
   'tasks-missing': '/tasks',
+  drives: '/drives',
   reader:
     '/read?source=' +
     (process.env.SHOT_SOURCE_ID || '1213') +

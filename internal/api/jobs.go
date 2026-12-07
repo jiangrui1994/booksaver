@@ -29,6 +29,12 @@ type jobItem struct {
 	Stitched   int    `json:"stitched"`
 	Remaining  int    `json:"remaining"`
 	FailedTitles []string `json:"failedTitles,omitempty"`
+	// 转存任务用这几个字段
+	Files      int      `json:"files,omitempty"`
+	Names      []string `json:"names,omitempty"`
+	ToDir      string   `json:"toDir,omitempty"`
+	DriveType  string   `json:"driveType,omitempty"`
+	ShareTitle string   `json:"shareTitle,omitempty"`
 	FileName   string `json:"fileName,omitempty"`
 	FileSize   int64  `json:"fileSize,omitempty"`
 	Download   string `json:"downloadUrl,omitempty"`
@@ -62,19 +68,31 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 		}
 		if j.Result != "" {
 			var stat struct {
-				Chapters  int      `json:"chapters"`
-				Written   int      `json:"written"`
-				Failed    int      `json:"failed"`
-				Stitched  int      `json:"stitched"`
-				Remaining int      `json:"remaining"`
-				Sources   []string `json:"sources"`
+				Chapters     int      `json:"chapters"`
+				Written      int      `json:"written"`
+				Failed       int      `json:"failed"`
+				Stitched     int      `json:"stitched"`
+				Remaining    int      `json:"remaining"`
+				Sources      []string `json:"sources"`
 				FailedTitles []string `json:"failedTitles"`
+				Files        int      `json:"files"`
+				Names        []string `json:"names"`
+				ToDir        string   `json:"toDir"`
+				DriveType    string   `json:"driveType"`
+				ShareTitle   string   `json:"shareTitle"`
 			}
 			if json.Unmarshal([]byte(j.Result), &stat) == nil {
 				it.Chapters, it.Written, it.Failed = stat.Chapters, stat.Written, stat.Failed
 				it.Stitched, it.Remaining = stat.Stitched, stat.Remaining
 				it.FailedTitles = stat.FailedTitles
+				it.Files, it.Names = stat.Files, stat.Names
+				it.ToDir, it.DriveType, it.ShareTitle = stat.ToDir, stat.DriveType, stat.ShareTitle
 			}
+		}
+		if j.Type == store.JobTypeTransfer {
+			it.Title = it.ShareTitle
+			items = append(items, it)
+			continue
 		}
 		if ref, err := s.st.GetBookSourceRef(r.Context(), payload.BookSourceID); err == nil {
 			it.Title = ref.Title
