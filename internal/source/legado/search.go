@@ -114,10 +114,20 @@ func (e *Engine) Search(ctx context.Context, src *Source, keyword string, page i
 
 	doc := NewDoc(body)
 	doc.Base = finalURL
+	return e.ParseSearchDoc(doc, src), nil
+}
 
+// ParseSearchDoc 在一篇已解析的搜索页上跑 ruleSearch，返回结构化书目。
+// 单独导出是因为单源调试器要在同一个 Doc 上既给原文预览又给解析结果。
+func (e *Engine) ParseSearchDoc(doc *Doc, src *Source) []BookItem {
+	rs := src.Rules[GroupSearch]
+	listRule := strings.TrimSpace(rs["bookList"])
+	if listRule == "" {
+		return nil
+	}
 	items := doc.SelectNodes(listRule)
 	if len(items) == 0 {
-		return nil, nil
+		return nil
 	}
 
 	out := make([]BookItem, 0, len(items))
@@ -134,13 +144,13 @@ func (e *Engine) Search(ctx context.Context, src *Source, keyword string, page i
 		if bookURL == "" && it.h != nil && it.h.Data == "a" {
 			bookURL = attr(it.h, "href")
 		}
-		bookURL = ResolveURL(finalURL, bookURL)
+		bookURL = ResolveURL(doc.Base, bookURL)
 
 		item := BookItem{
 			Name:          cleanTitle(name),
 			Author:        cleanAuthor(CollapseSpace(firstOf(doc.EvalOn([]node{it}, rs["author"])))),
 			Intro:         CollapseSpace(firstOf(doc.EvalOn([]node{it}, rs["intro"]))),
-			CoverURL:      ResolveURL(finalURL, firstOf(doc.EvalOn([]node{it}, rs["coverUrl"]))),
+			CoverURL:      ResolveURL(doc.Base, firstOf(doc.EvalOn([]node{it}, rs["coverUrl"]))),
 			BookURL:       bookURL,
 			LatestChapter: CollapseSpace(firstOf(doc.EvalOn([]node{it}, rs["lastChapter"]))),
 			Kind:          CollapseSpace(firstOf(doc.EvalOn([]node{it}, rs["kind"]))),
@@ -163,7 +173,7 @@ func (e *Engine) Search(ctx context.Context, src *Source, keyword string, page i
 			break
 		}
 	}
-	return out, nil
+	return out
 }
 
 // BookInfo 抓详情页。tocUrl 缺省时用书名页地址。

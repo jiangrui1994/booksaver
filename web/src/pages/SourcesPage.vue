@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import AppButton from '../components/AppButton.vue'
 import {
+  sourceCheck,
+  sourceDebug,
   sourceDelete,
   sourceImport,
   sourceList,
@@ -9,6 +11,7 @@ import {
   sourceStats,
   sourceToggle,
   ApiError,
+  type DebugTrace,
   type SourceRow,
   type SourceStats
 } from '../api/client'
@@ -23,7 +26,15 @@ const query = ref('')
 const tier = ref<'all' | 'l1' | 'needs_js' | 'incomplete'>('all')
 const loading = ref(false)
 const probing = ref(false)
+const checking = ref(false)
 const busy = ref(false)
+
+// 规则体检：比“站点通不通”更进一步，验证“能否真的搜出书”
+const checkKeyword = ref('诡秘之主')
+const checkRemaining = ref(0)
+const debugRow = ref<SourceRow | null>(null)
+const debugTrace = ref<DebugTrace | null>(null)
+const debugLoading = ref(false)
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const urlInput = ref('')
@@ -132,6 +143,58 @@ async function probe() {
   }
 }
 
+async function checkRules() {
+  checking.value = true
+  say(`正在用「${checkKeyword.value}」体检规则…`)
+  try {
+    const r = await sourceCheck({ keyword: checkKeyword.value, limit: 8 })
+    checkRemaining.value = r.remaining
+    const empty = r.items.filter((it) => it.state === 'empty').length
+    const fail = r.items.filter((it) => it.state === 'fail').length
+    const tail = checkRemaining.value ? `，还剩 ${checkRemaining.value} 条 L1 源待体检` : '，L1 源已全部体检'
+    say(
+      `体检 ${r.checked} 条：${r.ok} 条能搜出书，${empty} 条结果为空，${fail} 条请求失败，用时 ${(
+        r.elapsedMs / 1000
+      ).toFixed(1)}s${tail}`,
+      r.ok ? 'ok' : 'warn'
+    )
+    await refresh()
+    checkRemaining.value = Math.max(0, (stats.value?.byTier?.l1 ?? 0) - (stats.value?.ruleTested ?? 0))
+  } catch (e) {
+    say(e instanceof ApiError ? e.message : '规则体检失败', 'err')
+  } finally {
+    checking.value = false
+  }
+}
+
+async function debug(row: SourceRow) {
+  debugRow.value = row
+  debugTrace.value = null
+  debugLoading.value = true
+  try {
+    debugTrace.value = await sourceDebug(row.id, checkKeyword.value || '诡秘之主')
+  } catch (e) {
+    say(e instanceof ApiError ? e.message : '调试失败', 'err')
+    debugRow.value = null
+  } finally {
+    debugLoading.value = false
+  }
+}
+
+function closeDebug() {
+  debugRow.value = null
+  debugTrace.value = null
+}
+
+const stageLabel: Record<string, string> = {
+  ok: '规则可用',
+  empty: '结果为空',
+  parse_miss: '规则失配',
+  http_error: '站点报错',
+  request_error: '请求失败',
+  parse_error: '书源解析失败'
+}
+
 async function toggle(row: SourceRow) {
   try {
     const r = await sourceToggle(row.id, !row.enabled)
@@ -174,7 +237,30 @@ function go(delta: number) {
   refresh()
 }
 
-onMounted(refresh)
+// 支持 /sources?debug=<id> 直接打开某条源的调试面板，方便把链接甩给作者排查
+async function openFromQuery() {
+  const id = Number(new URLSearchParams(location.search).get('debug'))
+  if (!id) return
+  const row = rows.value.find((r) => r.id === id)
+  if (row) {
+    await debug(row)
+    return
+  }
+  debugRow.value = { id, name: `书源 #${id}`, url: '' } as SourceRow
+  debugLoading.value = true
+  try {
+    debugTrace.value = await sourceDebug(id, checkKeyword.value || '诡秘之主')
+  } catch {
+    /* 打不开就保持空面板 */
+  } finally {
+    debugLoading.value = false
+  }
+}
+
+onMounted(async () => {
+  await refresh()
+  await openFromQuery()
+})
 </script>
 
 <template>
@@ -235,6 +321,11 @@ onMounted(refresh)
         <span class="v num">{{ unreachableCount }}</span>
         <span class="s">已探测 {{ stats.probed }}</span>
       </div>
+      <div class="cell">
+        <span class="k">真能搜出书</span>
+        <span class="v num">{{ stats.usable }}</span>
+        <span class="s">已体检 {{ stats.ruleTested }} 条</span>
+      </div>
     </div>
 
     <div class="toolbar">
@@ -256,6 +347,23 @@ onMounted(refresh)
       </AppButton>
     </div>
 
+    <div class="checkbar">
+      <span class="k">规则体检</span>
+      <input
+        v-model="checkKeyword"
+        class="kw"
+        type="text"
+        placeholder="用哪个书名试"
+        @keyup.enter="checkRules"
+      />
+      <AppButton size="sm" variant="primary" :disabled="checking" @click="checkRules">
+        {{ checking ? '体检中…' : checkRemaining ? `继续体检（剩 ${checkRemaining}）` : '开始体检' }}
+      </AppButton>
+      <span class="tip">
+        用真实关键词跑一遍搜索，验证「这条源到底能不能搜出书」。结果会写进「规则」列，每批 8 条。
+      </span>
+    </div>
+
     <div v-if="loading && !rows.length" class="empty">读取中…</div>
 
     <div v-else-if="!rows.length" class="empty">
@@ -269,6 +377,7 @@ onMounted(refresh)
           <th class="c-name">名称</th>
           <th class="c-host">站点</th>
           <th class="c-tier">等级</th>
+          <th class="c-rule">规则</th>
           <th class="c-probe">可达</th>
           <th class="c-switch">启用</th>
           <th class="c-act"></th>
@@ -286,6 +395,19 @@ onMounted(refresh)
           <td class="c-tier">
             <span class="tag" :class="row.tier">{{ tierLabel[row.tier] || row.tier }}</span>
           </td>
+          <td class="c-rule">
+            <button
+              class="rule"
+              :class="row.ruleStatus || 'untested'"
+              :title="row.ruleError || (row.ruleStatus ? `体检关键词：${row.ruleKeyword}` : '点「调试」看单源详情')"
+              @click="debug(row)"
+            >
+              <template v-if="row.ruleStatus === 'ok'">{{ row.ruleHits }} 本</template>
+              <template v-else-if="row.ruleStatus === 'empty'">0 本</template>
+              <template v-else-if="row.ruleStatus === 'fail'">失败</template>
+              <template v-else>未测</template>
+            </button>
+          </td>
           <td class="c-probe">
             <span class="probe" :class="row.probeStatus">
               {{ statusLabel[row.probeStatus] || row.probeStatus }}
@@ -298,11 +420,56 @@ onMounted(refresh)
             </button>
           </td>
           <td class="c-act">
+            <button class="dbg" title="单源调试" @click="debug(row)">调试</button>
             <button class="del" title="删除" @click="remove(row)">删除</button>
           </td>
         </tr>
       </tbody>
     </table>
+
+    <div v-if="debugRow" class="drawer">
+      <header class="drawer-head">
+        <div>
+          <strong>{{ debugTrace?.name || debugRow.name }}</strong>
+          <span class="dw-url">{{ debugRow.url.replace(/^https?:\/\//, '').replace(/\/$/, '') }}</span>
+        </div>
+        <button class="close" @click="closeDebug">收起</button>
+      </header>
+
+      <div v-if="debugLoading" class="empty">正在用「{{ checkKeyword }}」请求该源…</div>
+
+      <template v-else-if="debugTrace">
+        <div class="trace">
+          <span class="badge" :class="debugTrace.stage">{{ stageLabel[debugTrace.stage] || debugTrace.stage }}</span>
+          <span class="meta num">{{ debugTrace.method }} {{ debugTrace.status || '—' }}</span>
+          <span class="meta num">{{ (debugTrace.bodyBytes / 1024).toFixed(0) }}KB</span>
+          <span class="meta num">{{ debugTrace.elapsedMs }}ms</span>
+          <span class="meta">bookList 命中 {{ debugTrace.itemCount }} 个节点 · 解析出 {{ debugTrace.books.length }} 本</span>
+        </div>
+
+        <p v-if="debugTrace.error" class="err-line">{{ debugTrace.error }}</p>
+
+        <div class="kv">
+          <span class="k">请求地址</span>
+          <code class="v">{{ debugTrace.requestUrl }}</code>
+        </div>
+
+        <div v-if="debugTrace.books.length" class="books">
+          <div v-for="(b, i) in debugTrace.books.slice(0, 12)" :key="i" class="brow">
+            <span class="bname">{{ b.name }}</span>
+            <span class="bauthor">{{ b.author || '无作者' }}</span>
+          </div>
+          <p v-if="debugTrace.books.length > 12" class="more">
+            只看前 12 本，共 {{ debugTrace.books.length }} 本
+          </p>
+        </div>
+
+        <details class="raw">
+          <summary>响应原文预览（前 6000 字节）</summary>
+          <pre>{{ debugTrace.bodyPreview }}</pre>
+        </details>
+      </template>
+    </div>
 
     <div v-if="pageCount > 1" class="pager">
       <AppButton size="sm" :disabled="page <= 1" @click="go(-1)">上一页</AppButton>
@@ -406,7 +573,7 @@ h1 {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 1px;
   margin-top: var(--sp-5);
   background: var(--line);
@@ -519,28 +686,260 @@ h1 {
 }
 
 .c-name {
-  width: 32%;
+  width: 30%;
 }
 
 .c-host {
-  width: 27%;
+  width: 24%;
 }
 
 .c-tier {
-  width: 104px;
+  width: 96px;
+}
+
+.c-rule {
+  width: 84px;
 }
 
 .c-probe {
-  width: 108px;
+  width: 104px;
 }
 
 .c-switch {
-  width: 74px;
+  width: 70px;
 }
 
 .c-act {
-  width: 64px;
+  width: 104px;
   text-align: right;
+  white-space: nowrap;
+}
+
+.dbg,
+.del {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.dbg:hover {
+  color: var(--accent);
+}
+
+/* 规则体检条 */
+.checkbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--surface-2);
+}
+
+.checkbar .k {
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  letter-spacing: 0.06em;
+}
+
+.checkbar .kw {
+  width: 150px;
+  height: 30px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  font-size: var(--fz-body-s);
+}
+
+.checkbar .kw:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.checkbar .tip {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-left: auto;
+}
+
+.rule {
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+  color: var(--ink-3);
+}
+
+.rule.ok {
+  color: var(--ok);
+}
+
+.rule.empty {
+  color: var(--ink-2);
+}
+
+.rule.fail {
+  color: var(--warn);
+}
+
+.rule:hover {
+  text-decoration: underline;
+}
+
+/* 单源调试抽屉 */
+.drawer {
+  margin-top: var(--sp-5);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--surface);
+  padding: var(--sp-4);
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--line-2);
+}
+
+.dw-url {
+  margin-left: var(--sp-3);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.close {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.trace {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin: var(--sp-3) 0;
+}
+
+.badge {
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+}
+
+.badge.ok {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+}
+
+.badge.fail,
+.badge.http_error,
+.badge.request_error,
+.badge.parse_error {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: transparent;
+}
+
+.trace .meta {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.err-line {
+  font-size: 12.5px;
+  color: var(--warn);
+  margin: 0 0 var(--sp-3);
+}
+
+.kv {
+  display: flex;
+  gap: var(--sp-3);
+  font-size: 12px;
+  margin-bottom: var(--sp-3);
+}
+
+.kv .k {
+  color: var(--ink-3);
+  flex: none;
+}
+
+.kv .v {
+  color: var(--ink-2);
+  word-break: break-all;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.books {
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-6);
+  overflow: hidden;
+  margin-bottom: var(--sp-3);
+}
+
+.brow {
+  display: flex;
+  gap: var(--sp-3);
+  padding: 6px var(--sp-3);
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--line-2);
+}
+
+.brow:last-child {
+  border-bottom: 0;
+}
+
+.bname {
+  color: var(--ink);
+}
+
+.bauthor {
+  color: var(--ink-3);
+  margin-left: auto;
+}
+
+.more {
+  padding: 6px var(--sp-3);
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.raw summary {
+  font-size: 12px;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.raw pre {
+  margin: var(--sp-2) 0 0;
+  padding: var(--sp-3);
+  max-height: 320px;
+  overflow: auto;
+  background: var(--surface-2);
+  border-radius: var(--r-6);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 .name {

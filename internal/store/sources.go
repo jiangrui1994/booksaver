@@ -39,6 +39,11 @@ type SourceRow struct {
 	ProbeStatus    string     `json:"probeStatus"`
 	ProbeLatencyMS *int64     `json:"probeLatencyMs,omitempty"`
 	ProbeAt        *time.Time `json:"probeAt,omitempty"`
+	RuleStatus     string     `json:"ruleStatus"`        // '' | ok | empty | fail
+	RuleHits       int        `json:"ruleHits"`          // 最近一次体检命中几本
+	RuleError      string     `json:"ruleError"`         // 失败原因，最长 300 字
+	RuleKeyword    string     `json:"ruleKeyword"`       // 体检用的关键词
+	RuleTestedAt   *time.Time `json:"ruleTestedAt"`      // 最近体检时间
 	CreatedAt      time.Time  `json:"createdAt"`
 	Meta           string     `json:"-"`
 }
@@ -58,8 +63,11 @@ type SourceStats struct {
 	Enabled   int            `json:"enabled"`
 	ByTier    map[string]int `json:"byTier"`
 	ByStatus  map[string]int `json:"byStatus"`
+	ByRule    map[string]int `json:"byRule"` // '' | ok | empty | fail
 	Probed    int            `json:"probed"`
 	Reachable int            `json:"reachable"`
+	Usable    int            `json:"usable"`    // rule_status = ok
+	RuleTested int           `json:"ruleTested"` // 做过规则体检的条数
 }
 
 const sourceTypeLegado = "legado"
@@ -159,7 +167,8 @@ func (s *Store) ListSources(ctx context.Context, f SourceFilter) ([]SourceRow, i
 
 	args = append(args, f.Size, (f.Page-1)*f.Size)
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, url, group_name, tier, enabled,
-			probe_status, probe_latency_ms, last_probe_at, created_at, rule_meta
+			probe_status, probe_latency_ms, last_probe_at, created_at, rule_meta,
+			rule_status, rule_hits, rule_error, rule_keyword, rule_tested_at
 		FROM sources WHERE `+cond+` ORDER BY enabled DESC, tier ASC, name ASC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, 0, err
@@ -172,9 +181,11 @@ func (s *Store) ListSources(ctx context.Context, f SourceFilter) ([]SourceRow, i
 		var enabled int
 		var latency sql.NullInt64
 		var probedAt sql.NullInt64
+		var ruleAt sql.NullInt64
 		var created int64
 		if err := rows.Scan(&r.ID, &r.Name, &r.URL, &r.Group, &r.Tier, &enabled,
-			&r.ProbeStatus, &latency, &probedAt, &created, &r.Meta); err != nil {
+			&r.ProbeStatus, &latency, &probedAt, &created, &r.Meta,
+			&r.RuleStatus, &r.RuleHits, &r.RuleError, &r.RuleKeyword, &ruleAt); err != nil {
 			return nil, 0, err
 		}
 		r.Enabled = enabled == 1
@@ -186,6 +197,10 @@ func (s *Store) ListSources(ctx context.Context, f SourceFilter) ([]SourceRow, i
 			t := time.Unix(probedAt.Int64, 0)
 			r.ProbeAt = &t
 		}
+		if ruleAt.Valid {
+			t := time.Unix(ruleAt.Int64, 0)
+			r.RuleTestedAt = &t
+		}
 		r.CreatedAt = time.Unix(created, 0)
 		out = append(out, r)
 	}
@@ -193,14 +208,16 @@ func (s *Store) ListSources(ctx context.Context, f SourceFilter) ([]SourceRow, i
 }
 
 func (s *Store) SourceStats(ctx context.Context) (SourceStats, error) {
-	st := SourceStats{ByTier: map[string]int{}, ByStatus: map[string]int{}}
+	st := SourceStats{ByTier: map[string]int{}, ByStatus: map[string]int{}, ByRule: map[string]int{}}
 
 	err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(1), COALESCE(SUM(enabled), 0),
 		        COALESCE(SUM(CASE WHEN probe_status <> 'unprobed' THEN 1 ELSE 0 END), 0),
-		        COALESCE(SUM(CASE WHEN probe_status = 'ok' THEN 1 ELSE 0 END), 0)
+		        COALESCE(SUM(CASE WHEN probe_status = 'ok' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN rule_status = 'ok' THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN rule_status <> '' THEN 1 ELSE 0 END), 0)
 		 FROM sources WHERE type = ?`, sourceTypeLegado).
-		Scan(&st.Total, &st.Enabled, &st.Probed, &st.Reachable)
+		Scan(&st.Total, &st.Enabled, &st.Probed, &st.Reachable, &st.Usable, &st.RuleTested)
 	if err != nil {
 		return st, err
 	}
@@ -229,16 +246,40 @@ func (s *Store) SourceStats(ctx context.Context) (SourceStats, error) {
 	if err != nil {
 		return st, err
 	}
-	defer statusRows.Close()
 	for statusRows.Next() {
 		var status string
 		var n int
 		if err := statusRows.Scan(&status, &n); err != nil {
+			statusRows.Close()
 			return st, err
 		}
 		st.ByStatus[status] = n
 	}
-	return st, statusRows.Err()
+	if err := statusRows.Err(); err != nil {
+		statusRows.Close()
+		return st, err
+	}
+	statusRows.Close()
+
+	ruleRows, err := s.db.QueryContext(ctx,
+		`SELECT rule_status, COUNT(1) FROM sources WHERE type = ? GROUP BY rule_status`, sourceTypeLegado)
+	if err != nil {
+		return st, err
+	}
+	defer ruleRows.Close()
+	for ruleRows.Next() {
+		var status string
+		var n int
+		if err := ruleRows.Scan(&status, &n); err != nil {
+			return st, err
+		}
+		if status == "" {
+			// JSON 对象的键不能为空串，客户端（PowerShell 等）会解析失败
+			status = "untested"
+		}
+		st.ByRule[status] = n
+	}
+	return st, ruleRows.Err()
 }
 
 func (s *Store) SetSourceEnabled(ctx context.Context, id int64, enabled bool) error {
@@ -310,6 +351,126 @@ func (s *Store) SearchSources(ctx context.Context, limit int) ([]SearchSource, e
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// GetSourceConfig 按 id 取一条源的原始配置，供单源调试用。
+func (s *Store) GetSourceConfig(ctx context.Context, id int64) (name, url, config string, err error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT name, url, COALESCE(config, '') FROM sources WHERE id = ? AND type = ?`, id, sourceTypeLegado)
+	switch err = row.Scan(&name, &url, &config); {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", "", "", ErrNotFound
+	default:
+		return name, url, config, err
+	}
+}
+
+// RuleCheckTarget 是待做规则体检的一条源。
+type RuleCheckTarget struct {
+	ID     int64
+	Name   string
+	Config string
+}
+
+// RuleCheck 是一次体检的结果。
+type RuleCheck struct {
+	ID      int64
+	Status  string // ok | empty | fail
+	Hits    int
+	Error   string
+	Keyword string
+}
+
+// RuleCheckTargets 挑出这一轮要体检的源。
+//
+// 排序意图：先测没测过的，再测上次抽到空结果的，最后重测失败或已通过的。
+// 只取 tier = l1 —— needs_js 和 incomplete 跑了也是白跑，体检结果没有含义。
+func (s *Store) RuleCheckTargets(ctx context.Context, ids []int64, limit int) ([]RuleCheckTarget, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 30 {
+		limit = 30
+	}
+	q := `SELECT id, name, COALESCE(config, '') FROM sources
+		WHERE type = ? AND tier = 'l1'`
+	args := []any{sourceTypeLegado}
+	if len(ids) > 0 {
+		ph := make([]string, len(ids))
+		for i, id := range ids {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		q += ` AND id IN (` + strings.Join(ph, ",") + `)`
+	}
+	q += ` ORDER BY
+			CASE COALESCE(rule_status, '')
+				WHEN '' THEN 0
+				WHEN 'empty' THEN 1
+				WHEN 'fail' THEN 2
+				ELSE 3
+			END,
+			COALESCE(rule_tested_at, 0) ASC,
+			COALESCE(weight, 0) DESC,
+			id ASC
+		LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]RuleCheckTarget, 0, limit)
+	for rows.Next() {
+		var t RuleCheckTarget
+		if err := rows.Scan(&t.ID, &t.Name, &t.Config); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// RuleCheckRemaining 统计还有多少条 L1 源没做过体检。
+func (s *Store) RuleCheckRemaining(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM sources WHERE type = ? AND tier = 'l1' AND COALESCE(rule_status, '') = ''`,
+		sourceTypeLegado).Scan(&n)
+	return n, err
+}
+
+// SaveRuleChecks 批量写回体检结果。
+func (s *Store) SaveRuleChecks(ctx context.Context, checks []RuleCheck) error {
+	if len(checks) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().Unix()
+	for _, c := range checks {
+		if _, err := tx.ExecContext(ctx, `UPDATE sources
+			SET rule_status = ?, rule_hits = ?, rule_error = ?, rule_keyword = ?, rule_tested_at = ?
+			WHERE id = ? AND type = ?`,
+			c.Status, c.Hits, truncate(c.Error, 300), c.Keyword, now, c.ID, sourceTypeLegado); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
 
 // ProbeTarget 是待探测的站点。

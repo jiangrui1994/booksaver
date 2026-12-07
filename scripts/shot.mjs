@@ -98,16 +98,24 @@ const routes = {
   home: '/',
   search: '/?q=' + encodeURIComponent('诡秘之主'),
   sources: '/sources',
+  'source-debug': '/sources?debug=' + (process.env.SHOT_DEBUG_ID || '1213'),
   login: '/login'
 }
 
 // 搜索页真的会并发打真实站点，要等流式结果落定
-const waits = { search: 14000 }
+const waits = { search: 14000, 'source-debug': 5000 }
 
 for (const name of shots) {
   const key = name.replace(/\.png$/, '').replace(/^app-/, '')
   await send('Page.navigate', { url: baseUrl + (routes[key] ?? '/') })
   await sleep(waits[key] ?? 2600)
+  // 调试面板在表格下方，视口内截不到，先滚到底再截
+  if (key === 'source-debug') {
+    await send('Runtime.evaluate', {
+      expression: 'window.scrollTo(0, document.body.scrollHeight)'
+    })
+    await sleep(400)
+  }
   const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   writeFileSync(`${outDir}\\${name}`, Buffer.from(data, 'base64'))
   console.log('saved', name)

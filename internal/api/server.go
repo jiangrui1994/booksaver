@@ -37,6 +37,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/sources", s.requireAdmin(s.handleSourceList))
 	mux.Handle("GET /api/v1/sources/stats", s.requireAdmin(s.handleSourceStats))
 	mux.Handle("POST /api/v1/sources/probe", s.requireAdmin(s.handleSourceProbe))
+	mux.Handle("POST /api/v1/sources/check", s.requireAdmin(s.handleSourceCheck))
+	mux.Handle("GET /api/v1/sources/{id}/debug", s.requireAdmin(s.handleSourceDebug))
 	mux.Handle("PATCH /api/v1/sources/{id}", s.requireAdmin(s.handleSourceUpdate))
 	mux.Handle("DELETE /api/v1/sources/{id}", s.requireAdmin(s.handleSourceDelete))
 

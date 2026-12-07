@@ -162,6 +162,12 @@ export interface SourceRow {
   probeStatus: string
   probeLatencyMs?: number
   probeAt?: string
+  /** '' | ok | empty | fail —— 规则体检结果 */
+  ruleStatus: string
+  ruleHits: number
+  ruleError: string
+  ruleKeyword: string
+  ruleTestedAt?: string
   createdAt: string
 }
 
@@ -170,8 +176,13 @@ export interface SourceStats {
   enabled: number
   byTier: Record<string, number>
   byStatus: Record<string, number>
+  byRule: Record<string, number>
   probed: number
   reachable: number
+  /** 规则体检通过、能真正搜出书的源数 */
+  usable: number
+  /** 做过规则体检的源数 */
+  ruleTested: number
 }
 
 export interface ImportResult {
@@ -230,6 +241,51 @@ export function sourceProbe(limit = 200, ids?: number[]) {
     '/api/v1/sources/probe',
     { method: 'POST', body: JSON.stringify({ limit, ids }) }
   )
+}
+
+export interface RuleCheckItem {
+  id: number
+  name: string
+  state: 'ok' | 'empty' | 'fail'
+  hits: number
+  error?: string
+  ms: number
+  stage?: string
+}
+
+/** 规则体检：用真实关键词跑一批源，结果写库 */
+export function sourceCheck(params: { keyword?: string; ids?: number[]; limit?: number } = {}) {
+  return request<{
+    keyword: string
+    checked: number
+    ok: number
+    remaining: number
+    elapsedMs: number
+    items: RuleCheckItem[]
+    stats: SourceStats
+  }>('/api/v1/sources/check', { method: 'POST', body: JSON.stringify(params) })
+}
+
+export interface DebugTrace {
+  name: string
+  siteUrl: string
+  requestUrl: string
+  method: string
+  status: number
+  bodyBytes: number
+  bodyPreview: string
+  isJson: boolean
+  itemCount: number
+  books: { name: string; author?: string; bookUrl?: string; coverUrl?: string }[]
+  stage: 'ok' | 'empty' | 'parse_miss' | 'http_error' | 'request_error' | 'parse_error'
+  error?: string
+  elapsedMs: number
+  keyword: string
+}
+
+/** 单源调试：看请求、原文预览、解析结果 */
+export function sourceDebug(id: number, q: string) {
+  return request<DebugTrace>(`/api/v1/sources/${id}/debug?q=${encodeURIComponent(q)}`)
 }
 
 export function sourceToggle(id: number, enabled: boolean) {

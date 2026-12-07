@@ -101,6 +101,8 @@ scripts/               开发期脚本：截图、书源统计
 - **可达性探测**：并发 12 探站点根地址，只取首字节，状态分为 ok / blocked / notfound / limited / http_error / timeout / unreachable。
 - **规则引擎（L1）**：`@css` / `@xpath` / `@json` 三种前缀，`@text` `@href` `@src` `@html` 取值后缀，`||` 回退、`&&` 拼接、`##正则` 清洗（含第三段布尔 replaceFirst）、`!0`/`!-1` 下标；支持 POST 搜索、GBK 解码、相对地址补全、TLS 宽松与 https→http 降级。
 - **聚合搜索**：单次最多 24 条源、8 并发、单源 7s / 整体 12s，SSE 边出边推；跨源按「书名+作者」归一合并，前端按相关度重排。
+- **规则体检**：用真实关键词（默认「诡秘之主」）批量试源，一次 8 条 / 8 并发 / 单源 8s，结果写回 `rule_status`（ok / empty / fail）与命中数；来源页因此能显示「真能搜出书」的源数，而不是只有「站点可达」。
+- **单源调试**：`GET /api/v1/sources/{id}/debug?q=` 把一次搜索剖开——请求地址、HTTP 状态、响应字节数、原文预览（前 6000 字节）、`bookList` 命中节点数、解析出的书目，并用 `stage`（ok / parse_miss / empty / request_error）告诉你该改规则还是该换源。前端支持 `?debug=<id>` 深链，能把某条源的现场直接贴给别人看。
 
 ## 开发脚本
 
