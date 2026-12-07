@@ -88,6 +88,9 @@ export interface SearchBook {
   cover?: string
   intro?: string
   sources: { sourceId: number; sourceName: string; latestChapter?: string; bookUrl?: string }[]
+  /** 来自网盘分享类结果时才有：卡片上的「转存网盘」靠它决定是否可点 */
+  shareUrl?: string
+  passcode?: string
 }
 
 export interface SearchEvent {

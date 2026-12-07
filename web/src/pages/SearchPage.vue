@@ -214,7 +214,14 @@ onMounted(() => {
       <BookCard v-for="b in books" :key="b.key" :book="b">
         <template #actions>
           <AppButton variant="primary" size="sm" @click="openBook(b)">在线阅读</AppButton>
-          <AppButton size="sm" @click="transferFor = b">转存网盘</AppButton>
+          <AppButton
+            size="sm"
+            :disabled="!b.shareUrl"
+            :title="b.shareUrl ? '转存这条网盘分享' : '这本书来自书源，没有网盘分享可转存'"
+            @click="b.shareUrl && (transferFor = b)"
+          >
+            转存网盘
+          </AppButton>
         </template>
       </BookCard>
     </div>
@@ -232,6 +239,8 @@ onMounted(() => {
     v-if="transferFor"
     :title="transferFor.title"
     :default-dir="'BookSaver/' + transferFor.title"
+    :share-url="transferFor.shareUrl"
+    :passcode="transferFor.passcode"
     @close="transferFor = null"
   />
 </template>

@@ -11,16 +11,18 @@ import {
   type TransferJob
 } from '../api/client'
 
-const props = defineProps<{ title?: string; defaultDir?: string }>()
+const props = defineProps<{ title?: string; defaultDir?: string; shareUrl?: string; passcode?: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const router = useRouter()
 
 const drives = ref<DriveAccount[]>([])
 const mock = ref(false)
 const driveId = ref<number | null>(null)
-const shareUrl = ref('')
-const passcode = ref('')
+const shareUrl = ref(props.shareUrl || '')
+const passcode = ref(props.passcode || '')
 const toDir = ref(props.defaultDir || 'BookSaver')
+/** 链接来自搜索结果时只读：用户不该自己去找链接 */
+const locked = computed(() => !!props.shareUrl)
 
 const preview = ref<{ title: string; total: number; items: ShareItem[] } | null>(null)
 const picked = ref<string[]>([])
@@ -159,7 +161,11 @@ function again() {
   passcode.value = ''
 }
 
-onMounted(loadDrives)
+onMounted(async () => {
+  await loadDrives()
+  // 链接是随结果带过来的，进来直接把里面有什么列出来，用户只需要勾
+  if (props.shareUrl && current.value) await doPreview()
+})
 onBeforeUnmount(stopPolling)
 </script>
 
@@ -190,10 +196,17 @@ onBeforeUnmount(stopPolling)
 
       <label class="f">
         <span>夸克分享链接</span>
-        <input v-model="shareUrl" type="url" placeholder="https://pan.quark.cn/s/xxxxxxxx" />
+        <input
+          v-model="shareUrl"
+          type="url"
+          :readonly="locked"
+          :class="{ locked }"
+          placeholder="https://pan.quark.cn/s/xxxxxxxx"
+        />
       </label>
-      <p v-if="title" class="tip sm">
-        《{{ title }}》来自书源，站内没有现成的网盘分享；把别人分享给你的夸克链接贴进来就能转存。
+      <p v-if="locked" class="tip sm">链接来自这条网盘分享，已自动填入。</p>
+      <p v-else-if="title" class="tip sm">
+        没有现成的网盘分享可转；要转别人的分享，去「网盘」页粘贴链接。
       </p>
 
       <div class="two">
@@ -349,6 +362,12 @@ onBeforeUnmount(stopPolling)
 .f select:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.f input.locked {
+  background: var(--surface);
+  color: var(--ink-3);
+  border-style: dashed;
 }
 
 .two {

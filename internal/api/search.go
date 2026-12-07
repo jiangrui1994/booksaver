@@ -27,6 +27,12 @@ type bookHit struct {
 	Cover   string      `json:"cover,omitempty"`
 	Intro   string      `json:"intro,omitempty"`
 	Sources []sourceHit `json:"sources"`
+
+	// 只有来自「网盘分享」类的源才带这两个字段：前端「转存网盘」按钮
+	// 就是靠它决定能不能点。书源结果永远没有分享链接，所以按钮是灰的，
+	// 而不是点开让用户自己去找链接。
+	ShareURL string `json:"shareUrl,omitempty"`
+	Passcode string `json:"passcode,omitempty"`
 }
 
 type sourceHit struct {
