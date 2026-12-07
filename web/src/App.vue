@@ -1,0 +1,155 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRouter } from 'vue-router'
+import HealthBar from './components/HealthBar.vue'
+import { getUser, setToken, setUser } from './api/client'
+
+const router = useRouter()
+const isAdmin = computed(() => getUser()?.role === 'admin')
+
+function logout() {
+  setToken('')
+  setUser(null)
+  router.push({ name: 'login' })
+}
+</script>
+
+<template>
+  <div class="shell">
+    <header class="nav">
+      <div class="nav-inner">
+        <RouterLink class="brand" to="/">
+          <span class="brand-mark">书</span>
+          <span class="brand-name">书仓</span>
+          <span class="brand-sub">BookSaver</span>
+        </RouterLink>
+
+        <nav class="nav-links">
+          <RouterLink to="/">找书</RouterLink>
+          <RouterLink v-if="isAdmin" to="/sources">来源</RouterLink>
+          <a class="disabled" title="M2 上线">书架</a>
+          <a class="disabled" title="M3 上线">网盘</a>
+        </nav>
+
+        <div class="nav-right">
+          <HealthBar />
+          <button class="ghost" type="button" @click="logout">退出</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main">
+      <RouterView />
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.nav {
+  height: var(--nav-h);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.nav-inner {
+  max-width: var(--content-max);
+  height: 100%;
+  margin: 0 auto;
+  padding: 0 var(--sp-6);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+}
+
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-6);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-family: var(--font-serif);
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brand-name {
+  font-family: var(--font-serif);
+  font-size: var(--fz-h3);
+  letter-spacing: 0.04em;
+}
+
+.brand-sub {
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  letter-spacing: 0.08em;
+}
+
+.nav-links {
+  display: flex;
+  gap: var(--sp-6);
+  font-size: var(--fz-body);
+}
+
+.nav-links a {
+  color: var(--ink-2);
+  padding: var(--sp-1) 0;
+  border-bottom: 1px solid transparent;
+}
+
+.nav-links a.router-link-active {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.nav-links a.disabled {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+
+.nav-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.ghost {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fz-body-s);
+  padding: 5px 12px;
+  border-radius: var(--r-6);
+  cursor: pointer;
+}
+
+.ghost:hover {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+.main {
+  flex: 1;
+  max-width: var(--content-max);
+  width: 100%;
+  margin: 0 auto;
+  padding: var(--sp-10) var(--sp-6) var(--sp-14);
+}
+</style>

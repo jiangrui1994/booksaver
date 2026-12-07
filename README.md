@@ -1,0 +1,130 @@
+# 书仓 · BookSaver
+
+自托管的小说聚合搜索与阅读服务。一条搜索同时查 Legado 书源、电报频道和网盘分享，读完可以直接导出 EPUB / TXT，或转存到自己的网盘。
+
+> 状态：M0 骨架。登录、多用户、搜索编排与 SSE 链路已通；书源引擎、阅读器、网盘转存在 M1–M3 依次落地。
+
+## 为什么做这个
+
+找小说的链路目前是断的：搜索靠一个地方，试读靠浏览器，拿走靠手动复制粘贴。已有的开源方案大多只覆盖其中一段 —— 聚合搜索工具不管阅读，阅读器不管来源，下载工具不管后续存储。
+
+书仓把「找书 → 试读 → 带走」做成一条链路，并复用 Legado 书源生态：社区已经有上千条书源 JSON，没必要重新造一套规则格式。
+
+## 能力边界
+
+**会做**
+
+- 多源并发搜索，同一本书的多个来源收拢成一张卡片
+- Legado 书源 JSON 直接导入（L1：CSS / XPath / JSONPath / 正则；实测约 47% 的社区源不依赖 JS，其余需 L2 的 JS 规则支持）
+- 内置阅读器：双栏分页、字号行距可调、进度同步、书签与批注
+- 导出 EPUB / TXT，章节按需抓取
+- 夸克网盘一键转存（后续扩 115、天翼、123）
+- 多用户：邀请码注册、用户级隔离与配额
+
+**不会做**
+
+- 不内置、不分发任何书源清单或频道列表
+- 不托管、不传播受版权保护的内容，只做用户自己配置来源的搬运工
+- 不做 DRM 破解
+
+## 快速开始
+
+> 当前仓库位于 `D:\xiaohongshu\books\booksaver`，产品与技术文档在同一父目录，书库目录是 `D:\xiaohongshu\books\library`。
+
+### 本地开发
+
+需要 Go 1.24+ 与 Node 20+。
+
+```bash
+# 后端
+cp .env.example .env          # 填 BOOKSAVER_SECRET 与管理员密码
+go run ./cmd/booksaver serve
+
+# 前端（另开终端）
+cd web
+npm install
+npm run dev                   # http://localhost:5173，自动代理到 8080
+```
+
+首次启动会用 `BOOKSAVER_ADMIN_USER` / `BOOKSAVER_ADMIN_PASSWORD` 创建管理员；两个都留空时，可以打开页面走 `/api/v1/setup` 初始化。
+
+### Docker
+
+```bash
+cp .env.example .env          # 必填 BOOKSAVER_SECRET，至少 32 字节
+docker compose up -d --build
+```
+
+默认映射 `8080`，数据落在 `./data`，书库挂 `./books`。
+
+## 配置
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `BOOKSAVER_ADDR` | `:8080` | 监听地址 |
+| `BOOKSAVER_DB` | `./data/booksaver.db` | SQLite 路径，首次启动自动建库 |
+| `BOOKSAVER_SECRET` | 无（开发期有内置值 + 告警） | JWT 与凭据加密主密钥，≥32 字节 |
+| `BOOKSAVER_ADMIN_USER` | `admin` | 初始管理员用户名 |
+| `BOOKSAVER_ADMIN_PASSWORD` | 空 | 初始管理员密码，创建后可从环境变量移除 |
+| `BOOKSAVER_ALLOW_REGISTER` | `false` | 是否开放公开注册；关闭时只能走邀请码 |
+| `BOOKSAVER_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
+| `BOOKSAVER_WEB_DIR` | 空 | 开发时指向 `web/dist` 用磁盘前端，生产走内嵌 |
+
+## 子命令
+
+```bash
+booksaver serve         # 启动服务（默认）
+booksaver migrate       # 只跑迁移
+booksaver healthcheck   # 探活，容器 HEALTHCHECK 用
+booksaver version
+```
+
+## 目录结构
+
+```
+cmd/booksaver/         入口与子命令
+internal/config/       环境变量装载与校验
+internal/store/        SQLite 连接、迁移、用户与书源仓储
+internal/auth/         argon2id 口令、JWT 签发校验
+internal/api/          路由、中间件、统一响应、搜索编排
+internal/source/legado 书源解析、静态评级、规则引擎、四段抓取
+internal/probe/        站点可达性探测
+internal/web/          go:embed 前端产物
+web/                   Vue 3 + Vite 前端
+scripts/               开发期脚本：截图、书源统计
+```
+
+## 已实现的能力
+
+- **书源导入**：支持单条对象或数组的 Legado 书源 JSON，三种入口（上传文件 / 填 URL / 直接贴文本），文件 ≤ 64MB、远程 ≤ 96MB。解析容错到字段级，单条坏数据不会拖垮整批。
+- **静态评级**：导入时就把源分成 `l1`（纯选择器，能跑）/ `needs_js`（含 JS 规则）/ `incomplete`（四段不全），不做无意义的网络请求。
+- **可达性探测**：并发 12 探站点根地址，只取首字节，状态分为 ok / blocked / notfound / limited / http_error / timeout / unreachable。
+- **规则引擎（L1）**：`@css` / `@xpath` / `@json` 三种前缀，`@text` `@href` `@src` `@html` 取值后缀，`||` 回退、`&&` 拼接、`##正则` 清洗（含第三段布尔 replaceFirst）、`!0`/`!-1` 下标；支持 POST 搜索、GBK 解码、相对地址补全、TLS 宽松与 https→http 降级。
+- **聚合搜索**：单次最多 24 条源、8 并发、单源 7s / 整体 12s，SSE 边出边推；跨源按「书名+作者」归一合并，前端按相关度重排。
+
+## 开发脚本
+
+```bash
+# 用本机 Chrome 的 CDP 截图（需先启动服务并拿到 token）
+node scripts/shot.mjs http://127.0.0.1:8080 <token> ../ui/shots app-search.png
+
+# 统计一份书源 JSON 的规则构成（JS 占比、四段齐全率、重复站点数）
+node scripts/analyze-sources.mjs ./testdata/legado-sample/b778fe6b.json
+```
+
+## 路线图
+
+- **M0** 骨架：多用户登录、SQLite 迁移、搜索 SSE 通道、前端壳 ✅
+- **M1** 书源引擎：导入与体检 ✅、L1 规则引擎 ✅、聚合搜索 ✅、单源调试器、详情与目录接口、阅读器 v1、EPUB 导出
+- **M2** 书架与进度：书架分组、进度同步、书签批注、TXT 导出
+- **M3** 夸克转存：账号绑定、状态机、限额与重试
+- **M4** 电报频道：频道索引、消息解析、资源嗅探
+- **M5** 兼容性扩展：Legado L2（JS 规则）、更多网盘、邀请与配额后台
+
+## 免责声明
+
+本项目只提供工具，不提供内容。使用者需要自行对自己配置的来源、抓取行为的合法性与版权合规负责。请遵守所在地法律与目标站点的服务条款。
+
+## 许可
+
+AGPL-3.0。修改后对外提供服务时，需要同样开放源代码。

@@ -1,0 +1,409 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import AppButton from '../components/AppButton.vue'
+import BookCard from '../components/BookCard.vue'
+import { searchStream, type SearchBook, type SearchEvent, ApiError } from '../api/client'
+
+const route = useRoute()
+const q = ref('')
+const status = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
+const books = ref<SearchBook[]>([])
+const elapsed = ref(0)
+const notice = ref('')
+const error = ref('')
+const answered = ref(0)
+const failed = ref(0)
+const totalSources = ref(0)
+const stage = ref('')
+const abort = ref<AbortController | null>(null)
+
+const hotWords = ['诡秘之主', '三体', '大奉打更人', '凡人修仙传', '道诡异仙', '剑来']
+
+async function run(keyword?: string) {
+  const kw = (keyword ?? q.value).trim()
+  if (!kw) return
+  q.value = kw
+
+  abort.value?.abort()
+  const ac = new AbortController()
+  abort.value = ac
+
+  status.value = 'loading'
+  books.value = []
+  answered.value = 0
+  failed.value = 0
+  totalSources.value = 0
+  stage.value = ''
+  notice.value = ''
+  error.value = ''
+
+  try {
+    await searchStream(
+      kw,
+      (name, data) => {
+        if (name === 'partial') {
+          if (data.stage === 'no_adapter') {
+            notice.value = '还没有启用任何 L1 书源，先去「来源」里导入并启用。'
+            return
+          }
+          if (data.stage === 'searching') {
+            stage.value = 'searching'
+            totalSources.value = data.sources ?? 0
+            return
+          }
+          if (data.stage === 'error') {
+            error.value = data.message ?? '搜索失败'
+            status.value = 'error'
+            return
+          }
+          if (data.books?.length) {
+            books.value = mergeBooks(books.value, data.books, kw)
+          }
+        }
+        if (name === 'source') {
+          answered.value = data.answered ?? answered.value
+        }
+        if (name === 'done') {
+          elapsed.value = data.elapsedMs ?? 0
+          failed.value = data.failed ?? 0
+          totalSources.value = data.sources ?? totalSources.value
+          status.value = 'done'
+        }
+      },
+      ac.signal
+    )
+    if (status.value === 'loading') status.value = 'done'
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') return
+    status.value = 'error'
+    error.value = e instanceof ApiError ? e.message : '搜索失败，请检查服务状态'
+  }
+}
+
+// 合并同一本书在多个源的命中，并按与关键词的相关度排序：
+// 完全同名 > 以关键词开头 > 包含关键词 > 其它，同档里带封面的优先。
+function mergeBooks(prev: SearchBook[], incoming: SearchBook[], keyword: string) {
+  const map = new Map(prev.map((b) => [b.key, b]))
+  for (const b of incoming) {
+    const old = map.get(b.key)
+    if (!old) {
+      map.set(b.key, { ...b, sources: [...(b.sources ?? [])] })
+      continue
+    }
+    const seen = new Set(old.sources.map((s) => `${s.sourceName}|${s.latestChapter ?? ''}`))
+    for (const s of b.sources ?? []) {
+      const k = `${s.sourceName}|${s.latestChapter ?? ''}`
+      if (!seen.has(k)) {
+        old.sources.push(s)
+        seen.add(k)
+      }
+    }
+    if (!old.cover && b.cover) old.cover = b.cover
+    if (!old.author && b.author) old.author = b.author
+  }
+  return [...map.values()].sort((a, b) => score(b, keyword) - score(a, keyword))
+}
+
+function score(b: SearchBook, keyword: string) {
+  const t = (b.title ?? '').replace(/[《》\s]/g, '')
+  const k = keyword.replace(/[《》\s]/g, '')
+  let s = 0
+  if (t === k) s = 100
+  else if (t.startsWith(k)) s = 60
+  else if (t.includes(k)) s = 30
+  if (b.cover) s += 6
+  if (b.author) s += 3
+  s += Math.min(b.sources.length, 3)
+  return s
+}
+
+// 支持 /?q=书名 深链：刷新、分享链接都能直接复现这次搜索
+onMounted(() => {
+  const preset = route.query.q
+  if (typeof preset === 'string' && preset.trim()) run(preset)
+})
+</script>
+
+<template>
+  <section class="hero" :class="{ compact: status !== 'idle' }">
+    <p class="eyebrow">多源聚合 · 在线阅读 · 一键转存</p>
+    <h1>找一本书，然后把它带走。</h1>
+    <p class="lead">书源、电报频道、网盘分享一次搜完。读到喜欢的章节可以导出 EPUB，也可以直接转存到自己的网盘。</p>
+
+    <form class="searchbar" @submit.prevent="run()">
+      <input
+        v-model="q"
+        type="search"
+        placeholder="书名、作者，或一句你记得的台词"
+        enterkeyhint="search"
+        autocomplete="off"
+      />
+      <AppButton variant="primary" :disabled="status === 'loading'" @click="run()">
+        {{ status === 'loading' ? '搜索中…' : '搜索' }}
+      </AppButton>
+    </form>
+
+    <div class="hot">
+      <span class="hot-label">试试</span>
+      <button v-for="w in hotWords" :key="w" class="chip" type="button" @click="run(w)">
+        {{ w }}
+      </button>
+    </div>
+
+    <ol v-if="status === 'idle'" class="steps">
+      <li>
+        <span class="step-no num">01</span>
+        <p class="step-t">找书</p>
+        <p class="step-d">书源、频道、网盘分享并发检索，同一本书的多个来源收拢成一张卡。</p>
+      </li>
+      <li>
+        <span class="step-no num">02</span>
+        <p class="step-t">试读</p>
+        <p class="step-d">内置阅读器，双栏分页、行距字号可调，读到哪里自动记住。</p>
+      </li>
+      <li>
+        <span class="step-no num">03</span>
+        <p class="step-t">带走</p>
+        <p class="step-d">导出 EPUB / TXT，或一键转存到自己的夸克网盘。</p>
+      </li>
+    </ol>
+  </section>
+
+  <section v-if="status === 'loading'" class="state">
+    <div class="skeleton" v-for="i in 3" :key="i" />
+    <p class="muted">
+      正在并发查询 {{ totalSources || '…' }} 个来源<template v-if="answered">，已响应 {{ answered }} 个</template>，结果会陆续出现。
+    </p>
+  </section>
+
+  <section v-else-if="status === 'error'" class="state error">
+    <p>{{ error }}</p>
+    <AppButton size="sm" @click="run()">重试</AppButton>
+  </section>
+
+  <section v-else-if="notice" class="state empty">
+    <h2>引擎就绪，还差来源</h2>
+    <p>{{ notice }}</p>
+    <p class="muted">来源页支持直接导入 Legado 书源 JSON，一份文件就能带进几百个站点。</p>
+  </section>
+
+  <section v-else-if="status === 'done' && books.length">
+    <div class="result-head">
+      <span class="num">{{ books.length }} 本</span>
+      <span class="muted">
+        {{ answered }} / {{ totalSources }} 个来源有结果 · {{ elapsed }}ms
+        <template v-if="failed"> · {{ failed }} 个源无响应</template>
+      </span>
+    </div>
+    <div class="list">
+      <BookCard v-for="b in books" :key="b.key" :book="b">
+        <template #actions>
+          <AppButton variant="primary" size="sm">在线阅读</AppButton>
+          <AppButton size="sm">转存网盘</AppButton>
+        </template>
+      </BookCard>
+    </div>
+  </section>
+
+  <section v-else-if="status === 'done'" class="state empty">
+    <h2>没有找到</h2>
+    <p v-if="totalSources && answered === 0 && failed >= totalSources">
+      这批来源全部无响应（超时或被拦截），换个时间再试，或在「来源」里补几条新书源。
+    </p>
+    <p v-else>换个关键词，或者少写几个字再试。</p>
+  </section>
+</template>
+
+<style scoped>
+.hero {
+  padding-top: var(--sp-6);
+  max-width: 720px;
+}
+
+/* 出结果后头部收紧，把首屏让给列表 */
+.hero.compact h1 {
+  font-size: var(--fz-h1);
+}
+
+.hero.compact .lead {
+  display: none;
+}
+
+.hero.compact .hot {
+  margin-bottom: var(--sp-4);
+}
+
+.eyebrow {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fz-caption);
+  letter-spacing: 0.18em;
+  color: var(--ink-3);
+}
+
+.hero h1 {
+  margin: 0 0 var(--sp-3);
+  font-family: var(--font-serif);
+  font-size: var(--fz-display);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.25;
+}
+
+.lead {
+  margin: 0 0 var(--sp-8);
+  color: var(--ink-2);
+  max-width: 560px;
+}
+
+.searchbar {
+  display: flex;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-4);
+}
+
+.searchbar input {
+  flex: 1;
+  height: 46px;
+  padding: 0 var(--sp-4);
+  font-size: var(--fz-body);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  transition: border-color 120ms ease;
+}
+
+.searchbar input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.searchbar input::placeholder {
+  color: var(--ink-3);
+}
+
+.hot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-10);
+}
+
+.hot-label {
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  letter-spacing: 0.1em;
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: var(--sp-6) 0 0;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--sp-8);
+  max-width: 900px;
+}
+
+.step-no {
+  display: block;
+  font-size: var(--fz-caption);
+  color: var(--accent);
+  letter-spacing: 0.12em;
+  margin-bottom: var(--sp-2);
+}
+
+.step-t {
+  margin: 0 0 6px;
+  font-family: var(--font-serif);
+  font-size: var(--fz-h3);
+}
+
+.step-d {
+  margin: 0;
+  font-size: var(--fz-body-s);
+  color: var(--ink-3);
+  line-height: 1.7;
+}
+
+@media (max-width: 720px) {
+  .steps {
+    grid-template-columns: 1fr;
+    gap: var(--sp-5);
+  }
+}
+
+.chip {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fz-body-s);
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.state {
+  padding: var(--sp-8) 0;
+}
+
+.state h2 {
+  margin: 0 0 var(--sp-2);
+  font-family: var(--font-serif);
+  font-size: var(--fz-h2);
+  font-weight: 600;
+}
+
+.state p {
+  margin: 0 0 var(--sp-2);
+  color: var(--ink-2);
+  max-width: 560px;
+}
+
+.error {
+  color: var(--warn);
+}
+
+.skeleton {
+  height: 148px;
+  border-radius: var(--r-8);
+  margin-bottom: var(--sp-3);
+  background: linear-gradient(90deg, var(--surface-2), var(--surface), var(--surface-2));
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite linear;
+  border: 1px solid var(--line-2);
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.result-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  padding: var(--sp-4) 0 var(--sp-3);
+  border-bottom: 1px solid var(--line);
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fz-body-s);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+</style>

@@ -1,0 +1,118 @@
+/**
+ * 开发期截图脚本：用本机 Chrome 的 CDP 打开真实页面并截图。
+ * 用法：node scripts/shot.mjs <baseUrl> <token> <outDir> <file1.png> [file2.png ...]
+ *   每个文件名对应一个路径：home.png -> /, search.png -> /?q=...
+ */
+import { spawn } from 'node:child_process'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+const [baseUrl, token, outDir, ...shots] = process.argv.slice(2)
+if (!baseUrl || !outDir) {
+  console.error('用法: node scripts/shot.mjs <baseUrl> <token> <outDir> <name.png>...')
+  process.exit(1)
+}
+mkdirSync(outDir, { recursive: true })
+// 复用 profile 会命中 HTTP 缓存，截到上一版页面，每次先清掉
+const profileDir = outDir + '\\.chrome-profile'
+rmSync(profileDir, { recursive: true, force: true })
+
+const port = 9333
+const chrome = spawn(
+  CHROME,
+  [
+    '--headless=new',
+    `--remote-debugging-port=${port}`,
+    '--user-data-dir=' + profileDir,
+    '--window-size=1440,900',
+    '--force-device-scale-factor=2',
+    '--hide-scrollbars',
+    '--no-first-run',
+    '--no-default-browser-check',
+    'about:blank'
+  ],
+  { stdio: 'ignore' }
+)
+
+async function waitForDevtools() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/json/version`)
+      if (r.ok) return (await r.json()).webSocketDebuggerUrl
+    } catch {}
+    await sleep(300)
+  }
+  throw new Error('Chrome DevTools 未就绪')
+}
+
+const browserWsUrl = await waitForDevtools()
+const target = await (
+  await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })
+).json()
+
+const ws = new WebSocket(target.webSocketDebuggerUrl)
+await new Promise((res, rej) => {
+  ws.onopen = res
+  ws.onerror = rej
+})
+
+let seq = 0
+const pending = new Map()
+ws.onmessage = (e) => {
+  const msg = JSON.parse(e.data)
+  if (msg.id && pending.has(msg.id)) {
+    pending.get(msg.id)(msg.result)
+    pending.delete(msg.id)
+  }
+}
+const send = (method, params = {}) =>
+  new Promise((res) => {
+    const id = ++seq
+    pending.set(id, res)
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+
+await send('Page.enable')
+await send('Runtime.enable')
+await send('Network.enable')
+await send('Network.setCacheDisabled', { cacheDisabled: true })
+await send('Emulation.setDeviceMetricsOverride', {
+  width: 1440,
+  height: 900,
+  deviceScaleFactor: 2,
+  mobile: false
+})
+
+// 先落到同源页面，写入 token
+await send('Page.navigate', { url: `${baseUrl}/login` })
+await sleep(1200)
+if (token) {
+  await send('Runtime.evaluate', {
+    expression: `localStorage.setItem('booksaver.token', ${JSON.stringify(token)});
+      localStorage.setItem('booksaver.user', JSON.stringify({id:1,username:'admin',role:'admin'}))`
+  })
+}
+
+const routes = {
+  home: '/',
+  search: '/?q=' + encodeURIComponent('诡秘之主'),
+  sources: '/sources',
+  login: '/login'
+}
+
+// 搜索页真的会并发打真实站点，要等流式结果落定
+const waits = { search: 14000 }
+
+for (const name of shots) {
+  const key = name.replace(/\.png$/, '').replace(/^app-/, '')
+  await send('Page.navigate', { url: baseUrl + (routes[key] ?? '/') })
+  await sleep(waits[key] ?? 2600)
+  const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  writeFileSync(`${outDir}\\${name}`, Buffer.from(data, 'base64'))
+  console.log('saved', name)
+}
+
+ws.close()
+chrome.kill()
+process.exit(0)

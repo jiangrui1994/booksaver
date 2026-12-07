@@ -1,0 +1,216 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/booksaver/booksaver/internal/auth"
+	"github.com/booksaver/booksaver/internal/config"
+	"github.com/booksaver/booksaver/internal/store"
+)
+
+type Server struct {
+	cfg   *config.Config
+	st    *store.Store
+	webFS fs.FS
+}
+
+func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
+	return &Server{cfg: cfg, st: st, webFS: webFS}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("POST /api/v1/setup", s.handleSetup)
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.Handle("GET /api/v1/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
+	mux.Handle("GET /api/v1/search", s.requireAuth(http.HandlerFunc(s.handleSearch)))
+
+	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。
+	mux.Handle("POST /api/v1/sources/import", s.requireAdmin(s.handleSourceImport))
+	mux.Handle("GET /api/v1/sources", s.requireAdmin(s.handleSourceList))
+	mux.Handle("GET /api/v1/sources/stats", s.requireAdmin(s.handleSourceStats))
+	mux.Handle("POST /api/v1/sources/probe", s.requireAdmin(s.handleSourceProbe))
+	mux.Handle("PATCH /api/v1/sources/{id}", s.requireAdmin(s.handleSourceUpdate))
+	mux.Handle("DELETE /api/v1/sources/{id}", s.requireAdmin(s.handleSourceDelete))
+
+	mux.Handle("/", s.spaHandler())
+	return withRecover(withRequestID(withLogging(mux)))
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now().Unix()})
+}
+
+type credentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type authResult struct {
+	Token     string `json:"token"`
+	ExpiresAt int64  `json:"expiresAt"`
+	User      struct {
+		ID       int64  `json:"id"`
+		Username string `json:"username"`
+		Role     string `json:"role"`
+	} `json:"user"`
+}
+
+// handleSetup 仅在系统还没有任何用户时可用，用于首次初始化管理员。
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	n, err := s.st.CountUsers(r.Context())
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取用户失败")
+		return
+	}
+	if n > 0 {
+		writeErr(w, r, http.StatusConflict, "ALREADY_INITIALIZED", "系统已完成初始化")
+		return
+	}
+	var in credentials
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")
+		return
+	}
+	in.Username = strings.TrimSpace(in.Username)
+	if len(in.Username) < 3 || len(in.Password) < 8 {
+		writeErr(w, r, http.StatusBadRequest, "WEAK_INPUT", "用户名至少 3 位，密码至少 8 位")
+		return
+	}
+	hash, err := auth.HashPassword(in.Password)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "HASH_FAILED", "密码处理失败")
+		return
+	}
+	u, err := s.st.CreateUser(r.Context(), in.Username, hash, "admin")
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "创建管理员失败")
+		return
+	}
+	s.issue(w, r, u.ID, u.Username, u.Role)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var in credentials
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")
+		return
+	}
+	u, err := s.st.UserByUsername(r.Context(), strings.TrimSpace(in.Username))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, r, http.StatusUnauthorized, "BAD_CREDENTIALS", "用户名或密码错误")
+			return
+		}
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取用户失败")
+		return
+	}
+	if u.Status != "active" || !auth.VerifyPassword(in.Password, u.PasswordHash) {
+		writeErr(w, r, http.StatusUnauthorized, "BAD_CREDENTIALS", "用户名或密码错误")
+		return
+	}
+	s.st.TouchLogin(r.Context(), u.ID)
+	s.issue(w, r, u.ID, u.Username, u.Role)
+}
+
+func (s *Server) issue(w http.ResponseWriter, r *http.Request, uid int64, username, role string) {
+	token, exp, err := auth.IssueAccessToken(s.cfg.Secret, uid, username, role)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "TOKEN_FAILED", "签发令牌失败")
+		return
+	}
+	var out authResult
+	out.Token = token
+	out.ExpiresAt = exp.Unix()
+	out.User.ID = uid
+	out.User.Username = username
+	out.User.Role = role
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	if claims == nil {
+		writeErr(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "未登录")
+		return
+	}
+	u, err := s.st.UserByID(r.Context(), claims.UserID)
+	if err != nil {
+		writeErr(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "用户不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":        u.ID,
+		"username":  u.Username,
+		"role":      u.Role,
+		"createdAt": u.CreatedAt.Unix(),
+	})
+}
+
+func writeEvent(w http.ResponseWriter, event string, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_, _ = w.Write([]byte("event: " + event + "\n"))
+	_, _ = w.Write([]byte("data: " + string(raw) + "\n\n"))
+}
+
+type ctxClaims string
+
+const claimsKey ctxClaims = "claims"
+
+func ClaimsFrom(ctx context.Context) *auth.Claims {
+	if v, ok := ctx.Value(claimsKey).(*auth.Claims); ok {
+		return v
+	}
+	return nil
+}
+
+func (s *Server) requireAdmin(next http.HandlerFunc) http.Handler {
+	return s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims := ClaimsFrom(r.Context())
+		if claims == nil || claims.Role != "admin" {
+			writeErr(w, r, http.StatusForbidden, "FORBIDDEN", "需要管理员权限")
+			return
+		}
+		next(w, r)
+	}))
+}
+
+func (s *Server) requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw := r.Header.Get("Authorization")
+		if !strings.HasPrefix(raw, "Bearer ") {
+			writeErr(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "缺少令牌")
+			return
+		}
+		claims, err := auth.ParseAccessToken(s.cfg.Secret, strings.TrimSpace(strings.TrimPrefix(raw, "Bearer ")))
+		if err != nil {
+			writeErr(w, r, http.StatusUnauthorized, "TOKEN_INVALID", "令牌无效或已过期")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), claimsKey, claims)))
+	})
+}
+
+func (s *Server) spaHandler() http.Handler {
+	fileServer := http.FileServer(http.FS(s.webFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/")
+		if p == "" {
+			p = "index.html"
+		}
+		if _, err := fs.Stat(s.webFS, p); err != nil {
+			r.URL.Path = "/"
+		}
+		fileServer.ServeHTTP(w, r)
+	})
+}

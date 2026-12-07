@@ -1,0 +1,244 @@
+export interface User {
+  id: number
+  username: string
+  role: 'admin' | 'user'
+  createdAt: number
+}
+
+export interface LoginResp {
+  token: string
+  user: User
+}
+
+const TOKEN_KEY = 'booksaver.token'
+const USER_KEY = 'booksaver.user'
+
+export function getToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? ''
+}
+
+export function setToken(t: string) {
+  if (t) localStorage.setItem(TOKEN_KEY, t)
+  else localStorage.removeItem(TOKEN_KEY)
+}
+
+export function getUser(): User | null {
+  const raw = localStorage.getItem(USER_KEY)
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as User
+  } catch {
+    return null
+  }
+}
+
+export function setUser(u: User | null) {
+  if (u) localStorage.setItem(USER_KEY, JSON.stringify(u))
+  else localStorage.removeItem(USER_KEY)
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  headers.set('Content-Type', 'application/json')
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+
+  const res = await fetch(path, { ...init, headers })
+  const text = await res.text()
+  const body = text ? JSON.parse(text) : null
+  if (!res.ok) {
+    const msg = body?.error?.message || body?.message || `请求失败（${res.status}）`
+    throw new ApiError(msg, res.status, body?.error?.code)
+  }
+  return body as T
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string
+  ) {
+    super(message)
+  }
+}
+
+export function login(username: string, password: string) {
+  return request<LoginResp>('/api/v1/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password })
+  })
+}
+
+export function me() {
+  return request<User>('/api/v1/me')
+}
+
+export function setup(username: string, password: string) {
+  return request<LoginResp>('/api/v1/setup', {
+    method: 'POST',
+    body: JSON.stringify({ username, password })
+  })
+}
+
+export interface SearchBook {
+  key: string
+  title: string
+  author?: string
+  cover?: string
+  intro?: string
+  sources: { sourceName: string; latestChapter?: string; bookUrl?: string }[]
+}
+
+export interface SearchEvent {
+  query: string
+  stage?: string
+  books?: SearchBook[]
+  total?: number
+  elapsedMs?: number
+  message?: string
+  sources?: number
+  answered?: number
+  failed?: number
+}
+
+/**
+ * 搜索走 SSE，但用 fetch + ReadableStream 而非 EventSource：
+ * EventSource 不能带 Authorization 头。
+ */
+export async function searchStream(
+  q: string,
+  onEvent: (event: string, data: SearchEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const headers: Record<string, string> = { Accept: 'text/event-stream' }
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  const res = await fetch(`/api/v1/search?q=${encodeURIComponent(q)}`, { headers, signal })
+  if (!res.ok) throw new ApiError(`搜索失败（${res.status}）`, res.status)
+  if (!res.body) throw new ApiError('浏览器不支持流式响应', 0)
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+
+    let idx = buf.indexOf('\n\n')
+    while (idx >= 0) {
+      const frame = buf.slice(0, idx)
+      buf = buf.slice(idx + 2)
+      let name = 'message'
+      let data = ''
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event:')) name = line.slice(6).trim()
+        else if (line.startsWith('data:')) data += line.slice(5).trim()
+      }
+      if (data) {
+        try {
+          onEvent(name, JSON.parse(data) as SearchEvent)
+        } catch {
+          /* 忽略半包 */
+        }
+      }
+      idx = buf.indexOf('\n\n')
+    }
+  }
+}
+
+// ---------- 书源管理 ----------
+
+export interface SourceRow {
+  id: number
+  name: string
+  url: string
+  group: string
+  tier: 'l1' | 'needs_js' | 'incomplete'
+  enabled: boolean
+  probeStatus: string
+  probeLatencyMs?: number
+  probeAt?: string
+  createdAt: string
+}
+
+export interface SourceStats {
+  total: number
+  enabled: number
+  byTier: Record<string, number>
+  byStatus: Record<string, number>
+  probed: number
+  reachable: number
+}
+
+export interface ImportResult {
+  received: number
+  inserted: number
+  updated: number
+  skipped: number
+  invalid: { index: number; name?: string; reason: string }[]
+  truncated: boolean
+  elapsedMs: number
+  stats: SourceStats
+}
+
+export function sourceStats() {
+  return request<SourceStats>('/api/v1/sources/stats')
+}
+
+export function sourceList(params: { q?: string; tier?: string; page?: number; size?: number }) {
+  const search = new URLSearchParams()
+  if (params.q) search.set('q', params.q)
+  if (params.tier && params.tier !== 'all') search.set('tier', params.tier)
+  search.set('page', String(params.page ?? 1))
+  search.set('size', String(params.size ?? 50))
+  return request<{ items: SourceRow[]; total: number; page: number; size: number }>(
+    `/api/v1/sources?${search.toString()}`
+  )
+}
+
+/** 导入：传 File 走 multipart，传字符串走 JSON（url 或 data） */
+export async function sourceImport(input: File | { url?: string; data?: string }) {
+  const headers: Record<string, string> = {}
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+
+  let body: BodyInit
+  if (input instanceof File) {
+    const form = new FormData()
+    form.append('file', input)
+    body = form
+  } else {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify(input)
+  }
+
+  const res = await fetch('/api/v1/sources/import', { method: 'POST', headers, body })
+  const text = await res.text()
+  const parsed = text ? JSON.parse(text) : null
+  if (!res.ok) {
+    throw new ApiError(parsed?.message || `导入失败（${res.status}）`, res.status, parsed?.code)
+  }
+  return parsed as ImportResult
+}
+
+export function sourceProbe(limit = 200, ids?: number[]) {
+  return request<{ probed: number; remaining: number; elapsedMs: number; stats: SourceStats }>(
+    '/api/v1/sources/probe',
+    { method: 'POST', body: JSON.stringify({ limit, ids }) }
+  )
+}
+
+export function sourceToggle(id: number, enabled: boolean) {
+  return request<{ id: number; enabled: boolean }>(`/api/v1/sources/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled })
+  })
+}
+
+export function sourceDelete(id: number) {
+  return request<void>(`/api/v1/sources/${id}`, { method: 'DELETE' })
+}

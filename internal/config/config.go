@@ -1,0 +1,63 @@
+package config
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// Config 全部来自环境变量，容器里无需配置文件。
+type Config struct {
+	Addr          string
+	DBPath        string
+	Secret        string
+	AdminUser     string
+	AdminPassword string
+	AllowRegister bool
+	LogLevel      string
+	WebDir        string // 开发时从磁盘读前端；为空则用内嵌资源
+}
+
+const devSecret = "dev-insecure-secret-change-me-32bytes!"
+
+func Load() (*Config, error) {
+	c := &Config{
+		Addr:          env("BOOKSAVER_ADDR", ":8080"),
+		DBPath:        env("BOOKSAVER_DB", "./data/booksaver.db"),
+		Secret:        os.Getenv("BOOKSAVER_SECRET"),
+		AdminUser:     env("BOOKSAVER_ADMIN_USER", "admin"),
+		AdminPassword: os.Getenv("BOOKSAVER_ADMIN_PASSWORD"),
+		AllowRegister: envBool("BOOKSAVER_ALLOW_REGISTER", false),
+		LogLevel:      env("BOOKSAVER_LOG_LEVEL", "info"),
+		WebDir:        os.Getenv("BOOKSAVER_WEB_DIR"),
+	}
+	if c.Secret == "" {
+		c.Secret = devSecret
+		slog.Warn("BOOKSAVER_SECRET 未设置，正在使用开发密钥；请勿用于生产环境")
+	}
+	if len(c.Secret) < 32 {
+		return nil, fmt.Errorf("BOOKSAVER_SECRET 至少需要 32 字节，当前 %d", len(c.Secret))
+	}
+	return c, nil
+}
+
+func env(k, def string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envBool(k string, def bool) bool {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return def
+	}
+	return b
+}
