@@ -386,8 +386,8 @@ func buildRequest(src *Source, rule, keyword string, page int) (httpReqSpec, err
 	if i := strings.Index(raw, ",{"); i > 0 {
 		optRaw := raw[i+1:]
 		var opt struct {
-			Method string `json:"method"`
-			Body   string `json:"body"`
+			Method  string `json:"method"`
+			Body    string `json:"body"`
 			Charset string `json:"charset"`
 		}
 		if err := json.Unmarshal([]byte(optRaw), &opt); err == nil {

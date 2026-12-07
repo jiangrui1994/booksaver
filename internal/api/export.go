@@ -1,0 +1,396 @@
+package api
+
+// 导出：TXT / EPUB。走 jobs 表做异步任务，前端提交后轮询进度。
+//
+// 为什么异步：1500 章的书按 6 并发抓也要几分钟，同步请求会先被反代 504，
+// 而且用户没法知道"到底是在跑还是死了"。
+// 为什么导出时不复用 handleChapter：那条路径每次都要重读并解析书源配置，
+// 1500 次解析纯属浪费，导出把 Engine 和 Source 准备好只解析一次。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/booksaver/booksaver/internal/export"
+	"github.com/booksaver/booksaver/internal/source/legado"
+	"github.com/booksaver/booksaver/internal/store"
+)
+
+const (
+	exportWorkers     = 6                // 单任务并发抓章
+	exportJobsMax     = 2                // 同时跑的任务数，别把出口带宽打满
+	exportChapterTTL  = 20 * time.Second // 单章抓取上限
+	exportMaxChapters = 10000
+)
+
+type exportReq struct {
+	BookSourceID int64  `json:"bookSourceId"`
+	Format       string `json:"format"`
+}
+
+type exportResp struct {
+	JobID  int64  `json:"jobId"`
+	Status string `json:"status"`
+	Format string `json:"format"`
+}
+
+var exportSlots = make(chan struct{}, exportJobsMax)
+
+// handleExportCreate 建任务并立刻返回，抓取在后台跑。
+func (s *Server) handleExportCreate(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	var req exportReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体不合法")
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format != "txt" && format != "epub" {
+		writeErr(w, r, http.StatusBadRequest, "BAD_FORMAT", "只支持 txt 或 epub")
+		return
+	}
+	if req.BookSourceID <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "缺少 bookSourceId")
+		return
+	}
+	ref, err := s.st.GetBookSourceRef(r.Context(), req.BookSourceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "这本书还没有目录，请先打开一次阅读页")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取书籍记录失败")
+		return
+	}
+
+	jobID, err := s.st.CreateJob(r.Context(), store.JobTypeExport, claims.UserID,
+		store.ExportPayload{BookSourceID: req.BookSourceID, Format: format})
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "创建导出任务失败")
+		return
+	}
+
+	go s.runExport(jobID, claims.UserID, ref, format)
+	writeJSON(w, http.StatusAccepted, exportResp{JobID: jobID, Status: "queued", Format: format})
+}
+
+type exportStatus struct {
+	JobID     int64  `json:"jobId"`
+	Status    string `json:"status"`
+	Progress  int    `json:"progress"`
+	Format    string `json:"format"`
+	Title     string `json:"title,omitempty"`
+	Chapters  int    `json:"chapters,omitempty"`
+	Written   int    `json:"written,omitempty"`
+	Failed    int    `json:"failed,omitempty"`
+	FileName  string `json:"fileName,omitempty"`
+	FileSize  int64  `json:"fileSize,omitempty"`
+	Error     string `json:"error,omitempty"`
+	ElapsedMS int64  `json:"elapsedMs,omitempty"`
+	Download  string `json:"downloadUrl,omitempty"`
+}
+
+func (s *Server) handleExportGet(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "任务号不合法")
+		return
+	}
+	job, err := s.st.GetJob(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "任务不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取任务失败")
+		return
+	}
+	// 任务只对发起人可见；管理员能看全部，便于排查
+	if job.UserID != claims.UserID && claims.Role != "admin" {
+		writeErr(w, r, http.StatusForbidden, "FORBIDDEN", "无权查看该任务")
+		return
+	}
+
+	var payload store.ExportPayload
+	_ = json.Unmarshal([]byte(job.Payload), &payload)
+	resp := exportStatus{
+		JobID: job.ID, Status: job.Status, Progress: job.Progress,
+		Format: payload.Format, Error: job.ErrorMsg,
+	}
+	if job.Result != "" {
+		var stat struct {
+			Chapters int `json:"chapters"`
+			Failed   int `json:"failed"`
+			Written  int `json:"written"`
+		}
+		if json.Unmarshal([]byte(job.Result), &stat) == nil {
+			resp.Chapters, resp.Failed, resp.Written = stat.Chapters, stat.Failed, stat.Written
+		}
+	}
+	if job.Status == "done" {
+		path := s.exportPath(job.ID, payload.Format)
+		if st, err := os.Stat(path); err == nil {
+			resp.FileName = filepath.Base(path)
+			resp.FileSize = st.Size()
+			resp.Download = fmt.Sprintf("/api/v1/exports/%d/file", job.ID)
+			resp.ElapsedMS = job.FinishedAt.Sub(job.CreatedAt).Milliseconds()
+		}
+	}
+	if ref, err := s.st.GetBookSourceRef(r.Context(), payload.BookSourceID); err == nil {
+		resp.Title = ref.Title
+		resp.Chapters = ref.ChapterCount
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleExportDownload 把生成好的文件发出去，文件名按书名给，别让用户下到 job_12.epub。
+func (s *Server) handleExportDownload(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "任务号不合法")
+		return
+	}
+	job, err := s.st.GetJob(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "任务不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取任务失败")
+		return
+	}
+	if job.UserID != claims.UserID && claims.Role != "admin" {
+		writeErr(w, r, http.StatusForbidden, "FORBIDDEN", "无权下载该文件")
+		return
+	}
+	if job.Status != "done" {
+		writeErr(w, r, http.StatusConflict, "NOT_READY", "任务还没完成")
+		return
+	}
+	var payload store.ExportPayload
+	_ = json.Unmarshal([]byte(job.Payload), &payload)
+	path := s.exportPath(job.ID, payload.Format)
+	if _, err := os.Stat(path); err != nil {
+		writeErr(w, r, http.StatusNotFound, "FILE_MISSING", "文件已被清理，请重新导出")
+		return
+	}
+	name := fmt.Sprintf("book_%d.%s", job.ID, payload.Format)
+	if ref, err := s.st.GetBookSourceRef(r.Context(), payload.BookSourceID); err == nil {
+		name = export.SafeName(ref.Title) + "." + payload.Format
+	}
+	w.Header().Set("Content-Type", contentTypeOf(payload.Format))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
+		asciiFallback(name), urlEscape(name)))
+	http.ServeFile(w, r, path)
+}
+
+func (s *Server) exportDir() string {
+	dir := filepath.Join(filepath.Dir(s.cfg.DBPath), "exports")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
+func (s *Server) exportPath(jobID int64, format string) string {
+	return filepath.Join(s.exportDir(), fmt.Sprintf("job_%d.%s", jobID, format))
+}
+
+// runExport 是任务主体：并发抓章 → 拼文件 → 原子落盘。
+func (s *Server) runExport(jobID, userID int64, ref store.BookSourceRef, format string) {
+	exportSlots <- struct{}{}
+	defer func() { <-exportSlots }()
+
+	ctx := context.Background()
+	start := time.Now()
+	_ = s.st.UpdateJob(ctx, jobID, "running", 1, "", "")
+
+	fail := func(code, msg string) {
+		slog.Warn("导出失败", "job", jobID, "code", code, "msg", msg)
+		_ = s.st.UpdateJob(ctx, jobID, "failed", 0, code, msg)
+	}
+
+	chapters, err := s.st.ListChapters(ctx, ref.BookSourceID)
+	if err != nil || len(chapters) == 0 {
+		fail("NO_TOC", "这本书还没有目录，请先打开一次阅读页")
+		return
+	}
+	if len(chapters) > exportMaxChapters {
+		chapters = chapters[:exportMaxChapters]
+	}
+
+	_, sourceName, config, err := s.st.GetSourceConfig(ctx, ref.SourceID)
+	if err != nil {
+		fail("BAD_SOURCE", "读取书源配置失败，可能该源已被删除")
+		return
+	}
+	src, perr := legado.ParseEntry(json.RawMessage(config))
+	if perr != nil {
+		fail("BAD_SOURCE", "书源配置无法解析："+perr.Error())
+		return
+	}
+	engine := legado.NewEngine()
+
+	bodies := make([]string, len(chapters))
+	cached := make([]bool, len(chapters))
+	failed := 0
+	var mu sync.Mutex
+	var done int
+
+	idxCh := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < exportWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range idxCh {
+				ch := chapters[i]
+				if body, hit, err := s.st.GetChapterContent(ctx, ref.BookSourceID, ch.Idx); err == nil && hit {
+					mu.Lock()
+					bodies[i], cached[i], done = body, true, done+1
+					mu.Unlock()
+					continue
+				}
+				cctx, cancel := context.WithTimeout(ctx, exportChapterTTL)
+				body, err := engine.Content(cctx, &src, ch.URL)
+				cancel()
+				body = cleanContent(body)
+				if err != nil || body == "" {
+					mu.Lock()
+					failed++
+					done++
+					mu.Unlock()
+					continue
+				}
+				_ = s.st.SaveChapterContent(ctx, ref.BookSourceID, ch.Idx, body)
+				mu.Lock()
+				bodies[i], done = body, done+1
+				mu.Unlock()
+			}
+		}()
+	}
+
+	// 进度写库不要太勤：每 2% 或每秒一次足够，避免把 SQLite 写满
+	go func() {
+		last := -1
+		tick := time.NewTicker(900 * time.Millisecond)
+		defer tick.Stop()
+		for range tick.C {
+			mu.Lock()
+			d, n := done, len(chapters)
+			mu.Unlock()
+			if d >= n {
+				return
+			}
+			p := 5 + d*90/n
+			if p != last {
+				last = p
+				_ = s.st.UpdateJob(ctx, jobID, "running", p, "", "")
+			}
+		}
+	}()
+
+	for i := range chapters {
+		idxCh <- i
+	}
+	close(idxCh)
+	wg.Wait()
+
+	if done == 0 {
+		fail("EMPTY", "一章都没抓下来，源站可能整站不可用")
+		return
+	}
+
+	book := export.Book{Title: ref.Title, Author: ref.Author, Intro: ref.Intro, Source: sourceName}
+	out := make([]export.Chapter, 0, len(chapters))
+	for i, ch := range chapters {
+		if bodies[i] == "" {
+			continue // 缺章不写空标题，阅读器会以为这章本来就是空的
+		}
+		out = append(out, export.Chapter{Index: ch.Idx, Title: ch.Title, Content: bodies[i]})
+	}
+
+	tmp := s.exportPath(jobID, format) + ".part"
+	f, err := os.Create(tmp)
+	if err != nil {
+		fail("WRITE_FAILED", "创建文件失败："+err.Error())
+		return
+	}
+	switch format {
+	case "epub":
+		err = export.EPUB(f, book, out)
+	default:
+		_, err = f.Write(export.TXT(book, out))
+	}
+	cerr := f.Close()
+	if err != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		fail("WRITE_FAILED", "写文件失败："+firstNonEmpty(errText(err), errText(cerr)))
+		return
+	}
+	if err := os.Rename(tmp, s.exportPath(jobID, format)); err != nil {
+		_ = os.Remove(tmp)
+		fail("WRITE_FAILED", "落盘失败："+err.Error())
+		return
+	}
+
+	_ = s.st.UpdateJobResult(ctx, jobID, fmt.Sprintf(`{"chapters":%d,"failed":%d,"written":%d}`,
+		len(chapters), failed, len(out)))
+	_ = s.st.UpdateJob(ctx, jobID, "done", 100, "", "")
+	slog.Info("导出完成", "job", jobID, "format", format, "chapters", len(out),
+		"failed", failed, "ms", time.Since(start).Milliseconds())
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func contentTypeOf(format string) string {
+	if format == "epub" {
+		return "application/epub+zip"
+	}
+	return "text/plain; charset=utf-8"
+}
+
+// asciiFallback 给老浏览器一个纯 ASCII 文件名，中文名走 RFC 5987 的 filename*。
+func asciiFallback(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r < 128 {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	s := b.String()
+	if strings.Trim(s, "_.") == "" {
+		s = "book.txt"
+	}
+	return s
+}
+
+func urlEscape(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}

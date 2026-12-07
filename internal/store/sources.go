@@ -39,11 +39,11 @@ type SourceRow struct {
 	ProbeStatus    string     `json:"probeStatus"`
 	ProbeLatencyMS *int64     `json:"probeLatencyMs,omitempty"`
 	ProbeAt        *time.Time `json:"probeAt,omitempty"`
-	RuleStatus     string     `json:"ruleStatus"`        // '' | ok | empty | fail
-	RuleHits       int        `json:"ruleHits"`          // 最近一次体检命中几本
-	RuleError      string     `json:"ruleError"`         // 失败原因，最长 300 字
-	RuleKeyword    string     `json:"ruleKeyword"`       // 体检用的关键词
-	RuleTestedAt   *time.Time `json:"ruleTestedAt"`      // 最近体检时间
+	RuleStatus     string     `json:"ruleStatus"`   // '' | ok | empty | fail
+	RuleHits       int        `json:"ruleHits"`     // 最近一次体检命中几本
+	RuleError      string     `json:"ruleError"`    // 失败原因，最长 300 字
+	RuleKeyword    string     `json:"ruleKeyword"`  // 体检用的关键词
+	RuleTestedAt   *time.Time `json:"ruleTestedAt"` // 最近体检时间
 	CreatedAt      time.Time  `json:"createdAt"`
 	Meta           string     `json:"-"`
 }
@@ -59,15 +59,15 @@ type SourceFilter struct {
 
 // SourceStats 是来源页顶部那排数字。
 type SourceStats struct {
-	Total     int            `json:"total"`
-	Enabled   int            `json:"enabled"`
-	ByTier    map[string]int `json:"byTier"`
-	ByStatus  map[string]int `json:"byStatus"`
-	ByRule    map[string]int `json:"byRule"` // '' | ok | empty | fail
-	Probed    int            `json:"probed"`
-	Reachable int            `json:"reachable"`
-	Usable    int            `json:"usable"`    // rule_status = ok
-	RuleTested int           `json:"ruleTested"` // 做过规则体检的条数
+	Total      int            `json:"total"`
+	Enabled    int            `json:"enabled"`
+	ByTier     map[string]int `json:"byTier"`
+	ByStatus   map[string]int `json:"byStatus"`
+	ByRule     map[string]int `json:"byRule"` // '' | ok | empty | fail
+	Probed     int            `json:"probed"`
+	Reachable  int            `json:"reachable"`
+	Usable     int            `json:"usable"`     // rule_status = ok
+	RuleTested int            `json:"ruleTested"` // 做过规则体检的条数
 }
 
 const sourceTypeLegado = "legado"

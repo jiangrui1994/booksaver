@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import ExportDialog from '../components/ExportDialog.vue'
 import {
   addToShelf,
   fetchChapter,
@@ -38,6 +39,7 @@ const theme = ref(localStorage.getItem('bs.theme') || 'paper') // paper | sepia 
 const shelfBookId = ref<number | null>(null)
 const shelfMsg = ref('')
 const scrollEl = ref<HTMLElement | null>(null)
+const exportOpen = ref(false)
 
 const paragraphs = computed(() => (chapter.value?.content || '').split('\n').filter(Boolean))
 
@@ -245,6 +247,9 @@ function back() {
         <button class="icon" type="button" title="字大一点" @click="bumpFont(1)">A+</button>
         <button class="icon wide" type="button" title="行距" @click="bumpLine(0.1)">行距</button>
         <button class="icon wide" type="button" title="换配色" @click="toggleTheme">{{ themeLabel }}</button>
+        <button class="icon wide" type="button" title="导出 TXT / EPUB" @click="exportOpen = true">
+          导出
+        </button>
         <button class="icon wide shelf" type="button" @click="onShelf">加入书架</button>
       </div>
     </div>
@@ -324,6 +329,13 @@ function back() {
     </div>
 
     <div v-if="tocOpen" class="scrim" @click="tocOpen = false" />
+
+    <ExportDialog
+      v-if="exportOpen && toc"
+      :book-source-id="toc.bookSourceId"
+      :title="toc.title"
+      @close="exportOpen = false"
+    />
   </div>
 </template>
 

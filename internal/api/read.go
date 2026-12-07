@@ -25,7 +25,7 @@ import (
 const (
 	tocTimeout     = 30 * time.Second
 	chapterTimeout = 20 * time.Second
-	maxChapters    = 5000  // 超过这个数几乎必然是规则选到了整页链接
+	maxChapters    = 5000    // 超过这个数几乎必然是规则选到了整页链接
 	maxContentSize = 1 << 20 // 单章正文上限 1MB，防止把巨型页面塞进库
 )
 

@@ -1,0 +1,136 @@
+package store
+
+// 导出任务：复用 jobs 表（type='export'），payload 里放 book_source_id 与 format。
+// 任务只在当前进程内跑（没有常驻 worker 池），所以进程重启时会把残留的 running 标成 failed，
+// 用户重新点一次即可——比留一个永远 32% 的假进度更诚实。
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+const JobTypeExport = "export"
+
+// JobRow 是一条任务记录。
+type JobRow struct {
+	ID         int64
+	Type       string
+	UserID     int64
+	Payload    string
+	Status     string // queued | running | done | failed
+	Progress   int
+	Result     string // 结果统计 JSON：章数 / 失败章数 / 写入章数
+	ErrorCode  string
+	ErrorMsg   string
+	CreatedAt  time.Time
+	FinishedAt time.Time
+}
+
+// ExportPayload 是导出任务的入参。
+type ExportPayload struct {
+	BookSourceID int64  `json:"bookSourceId"`
+	Format       string `json:"format"` // txt | epub
+}
+
+func (s *Store) CreateJob(ctx context.Context, jobType string, userID int64, payload any) (int64, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
+	now := time.Now().Unix()
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO jobs (type, user_id, payload, status, progress, next_run_at, created_at)
+		 VALUES (?, ?, ?, 'queued', 0, ?, ?)`,
+		jobType, userID, string(raw), now, now)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) UpdateJob(ctx context.Context, id int64, status string, progress int, errCode, errMsg string) error {
+	finished := int64(0)
+	if status == "done" || status == "failed" {
+		finished = time.Now().Unix()
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE jobs SET status = ?, progress = ?,
+		   error_code = CASE WHEN ? = '' THEN error_code ELSE ? END,
+		   error_msg  = CASE WHEN ? = '' THEN error_msg  ELSE ? END,
+		   finished_at = CASE WHEN ? = 0 THEN finished_at ELSE ? END
+		 WHERE id = ?`,
+		status, progress, errCode, errCode, errMsg, errMsg, finished, finished, id)
+	return err
+}
+
+func (s *Store) GetJob(ctx context.Context, id int64) (JobRow, error) {
+	var j JobRow
+	var created, finished int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, type, COALESCE(user_id,0), payload, status, progress,
+		       COALESCE(error_code,''), COALESCE(error_msg,''), COALESCE(result,''), created_at, COALESCE(finished_at,0)
+		FROM jobs WHERE id = ?`, id).
+		Scan(&j.ID, &j.Type, &j.UserID, &j.Payload, &j.Status, &j.Progress,
+			&j.ErrorCode, &j.ErrorMsg, &j.Result, &created, &finished)
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, ErrNotFound
+	}
+	if err != nil {
+		return j, err
+	}
+	j.CreatedAt = time.Unix(created, 0)
+	if finished > 0 {
+		j.FinishedAt = time.Unix(finished, 0)
+	}
+	return j, nil
+}
+
+func (s *Store) ListJobs(ctx context.Context, userID int64, limit int) ([]JobRow, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, type, COALESCE(user_id,0), payload, status, progress,
+		       COALESCE(error_code,''), COALESCE(error_msg,''), COALESCE(result,''), created_at, COALESCE(finished_at,0)
+		FROM jobs WHERE user_id = ? ORDER BY id DESC LIMIT ?`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]JobRow, 0, limit)
+	for rows.Next() {
+		var j JobRow
+		var created, finished int64
+		if err := rows.Scan(&j.ID, &j.Type, &j.UserID, &j.Payload, &j.Status, &j.Progress,
+			&j.ErrorCode, &j.ErrorMsg, &j.Result, &created, &finished); err != nil {
+			return nil, err
+		}
+		j.CreatedAt = time.Unix(created, 0)
+		if finished > 0 {
+			j.FinishedAt = time.Unix(finished, 0)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// UpdateJobResult 写入结果统计（成功/失败章数），不改变状态。
+func (s *Store) UpdateJobResult(ctx context.Context, id int64, result string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET result = ? WHERE id = ?`, result, id)
+	return err
+}
+
+// FailStaleJobs 在启动时清理上一次进程遗留的 queued/running 任务。
+func (s *Store) FailStaleJobs(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE jobs SET status = 'failed', error_code = 'INTERRUPTED',
+		       error_msg = '服务重启，任务中断', finished_at = ?
+		WHERE status IN ('queued','running') AND type = ?`, time.Now().Unix(), JobTypeExport)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

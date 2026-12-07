@@ -40,11 +40,11 @@ type BookSourceRef struct {
 // ShelfItem 是书架里的一本书（含来源与进度）。
 type ShelfItem struct {
 	BookSourceRef
-	SourceName  string    `json:"sourceName"`
-	ChapterIdx  int       `json:"chapterIdx"`
-	ScrollPct   float64   `json:"scrollPct"`
-	AddedAt     time.Time `json:"addedAt"`
-	LastReadAt  time.Time `json:"lastReadAt,omitempty"`
+	SourceName string    `json:"sourceName"`
+	ChapterIdx int       `json:"chapterIdx"`
+	ScrollPct  float64   `json:"scrollPct"`
+	AddedAt    time.Time `json:"addedAt"`
+	LastReadAt time.Time `json:"lastReadAt,omitempty"`
 }
 
 // Fingerprint 生成书的去重指纹：书名 + 作者，去掉大小写、空白与常见标点。

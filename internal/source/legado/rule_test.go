@@ -60,7 +60,8 @@ func TestEvalBareGetter(t *testing.T) {
 	}
 }
 
-func TestEvalXPath(t *testing.T) {	d := newDemoDoc()
+func TestEvalXPath(t *testing.T) {
+	d := newDemoDoc()
 	got := d.Eval(`@xpath://div[@id="list"]/div/h3/a/text()`)
 	if len(got) != 2 || got[0] != "诡秘之主" {
 		t.Fatalf("xpath 文本节点失败: %v", got)

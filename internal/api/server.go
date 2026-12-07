@@ -57,6 +57,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/img", s.handleImageProxy)
 	mux.Handle("GET /api/v1/progress/{bookId}", s.requireAuth(http.HandlerFunc(s.handleProgressGet)))
 	mux.Handle("PUT /api/v1/progress/{bookId}", s.requireAuth(http.HandlerFunc(s.handleProgressPut)))
+	mux.Handle("POST /api/v1/exports", s.requireAuth(http.HandlerFunc(s.handleExportCreate)))
+	mux.Handle("GET /api/v1/exports/{id}", s.requireAuth(http.HandlerFunc(s.handleExportGet)))
+	mux.Handle("GET /api/v1/exports/{id}/file", s.requireAuth(http.HandlerFunc(s.handleExportDownload)))
 
 	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。
 	mux.Handle("POST /api/v1/sources/import", s.requireAdmin(s.handleSourceImport))

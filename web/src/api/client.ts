@@ -388,6 +388,49 @@ export function saveProgress(bookId: number, body: { bookSourceId: number; chapt
 }
 
 /** 源站封面基本都有防盗链，走服务端代理取图 */
+export interface ExportJob {
+  jobId: number
+  status: 'queued' | 'running' | 'done' | 'failed'
+  progress: number
+  format: 'txt' | 'epub'
+  title?: string
+  chapters?: number
+  fileName?: string
+  fileSize?: number
+  error?: string
+  elapsedMs?: number
+  downloadUrl?: string
+}
+
+/** 发起导出（TXT / EPUB），立刻返回任务号，抓章在服务端后台跑 */
+export function createExport(bookSourceId: number, format: 'txt' | 'epub') {
+  return request<ExportJob>('/api/v1/exports', {
+    method: 'POST',
+    body: JSON.stringify({ bookSourceId, format })
+  })
+}
+
+export function fetchExport(jobId: number) {
+  return request<ExportJob>(`/api/v1/exports/${jobId}`)
+}
+
+/** 下载要走鉴权头，所以先用 fetch 拿 blob 再手动触发保存 */
+export async function downloadExport(jobId: number, fileName: string) {
+  const res = await fetch(`/api/v1/exports/${jobId}/file`, {
+    headers: { Authorization: `Bearer ${getToken()}` }
+  })
+  if (!res.ok) throw new Error('下载失败，文件可能已被清理')
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
 export function imgUrl(url?: string) {
   if (!url) return ''
   if (url.startsWith('data:') || url.startsWith('/api/')) return url

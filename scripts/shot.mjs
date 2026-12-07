@@ -107,6 +107,13 @@ const routes = {
     (process.env.SHOT_BS_ID || '1') +
     '&title=' +
     encodeURIComponent('诡秘之主'),
+  'reader-export':
+    '/read?source=' +
+    (process.env.SHOT_SOURCE_ID || '1213') +
+    '&bsid=' +
+    (process.env.SHOT_BS_ID || '1') +
+    '&title=' +
+    encodeURIComponent('诡秘之主'),
   'reader-toc':
     '/read?source=' +
     (process.env.SHOT_SOURCE_ID || '1213') +
@@ -118,7 +125,7 @@ const routes = {
 }
 
 // 搜索页真的会并发打真实站点，要等流式结果落定
-const waits = { search: 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, shelf: 3000 }
+const waits = { search: 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
 
 for (const name of shots) {
   const key = name.replace(/\.png$/, '').replace(/^app-/, '')
@@ -130,6 +137,13 @@ for (const name of shots) {
       expression: 'window.scrollTo(0, document.body.scrollHeight)'
     })
     await sleep(400)
+  }
+  // 导出弹窗
+  if (key === 'reader-export') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.bar-tools button')].find(b => b.textContent.includes('导出'))?.click()"
+    })
+    await sleep(800)
   }
   // 阅读页带目录抽屉的版本：点一下「目录」按钮
   if (key === 'reader-toc') {
