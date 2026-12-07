@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import {
@@ -9,7 +9,9 @@ import {
   deleteDrive,
   fetchTransfer,
   listDrives,
+  previewTransfer,
   type DriveAccount,
+  type ShareItem,
   type TransferJob
 } from '../api/client'
 
@@ -23,6 +25,9 @@ const notice = ref('')
 const bindType = ref('quark')
 const bindCookie = ref('')
 const binding = ref(false)
+const bindError = ref('')
+const bindNotice = ref('')
+const bindMsgEl = ref<HTMLElement | null>(null)
 
 const driveId = ref<number | null>(null)
 const shareUrl = ref('')
@@ -30,6 +35,9 @@ const passcode = ref('')
 const toDir = ref('BookSaver')
 const transferring = ref(false)
 const job = ref<TransferJob | null>(null)
+const preview = ref<{ title: string; total: number; items: ShareItem[] } | null>(null)
+const picked = ref<string[]>([])
+const previewing = ref(false)
 let timer: number | undefined
 
 const current = computed(() => drives.value.find((d) => d.id === driveId.value) || drives.value[0] || null)
@@ -57,15 +65,29 @@ async function load() {
 
 async function bind() {
   binding.value = true
-  error.value = ''
-  notice.value = ''
+  bindError.value = ''
+  bindNotice.value = ''
+  if (!bindCookie.value.trim() && !mock.value) {
+    // 不要用 disabled 把按钮变成「点了没反应」，直接说清楚缺什么
+    binding.value = false
+    bindError.value = '先把夸克 Cookie 粘到上面的框里'
+    await nextTick()
+    bindMsgEl.value?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    return
+  }
   try {
     const r = await bindDrive(bindType.value, bindCookie.value.trim())
     bindCookie.value = ''
-    notice.value = `已绑定「${r.nickname || r.member || r.id}」，容量 ${size(r.quotaUsed)} / ${size(r.quotaTotal)}`
+    bindNotice.value =
+      `已绑定「${r.nickname || r.member || r.id}」，容量 ${size(r.quotaUsed)} / ${size(r.quotaTotal)}` +
+      (mock.value ? '（模拟盘模式：这条 Cookie 没有真的去连夸克，去掉 BOOKSAVER_DRIVE_MOCK 重启才会真连）' : '')
     await load()
   } catch (e: any) {
-    error.value = e?.message || '绑定失败'
+    // 失败原因必须显示在按钮下面：之前只写页面顶端，
+    // 用户滚到绑定表单时根本看不到，感觉就是「点了没反应」
+    bindError.value = e?.message || '绑定失败'
+    await nextTick()
+    bindMsgEl.value?.scrollIntoView({ block: 'center', behavior: 'smooth' })
   } finally {
     binding.value = false
   }
@@ -96,6 +118,47 @@ async function unbind(d: DriveAccount) {
   }
 }
 
+async function doPreview() {
+  const d = current.value
+  if (!d || !shareUrl.value.trim()) {
+    error.value = '先绑定账号并粘贴分享链接'
+    return
+  }
+  previewing.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const r = await previewTransfer({
+      driveId: d.id,
+      shareUrl: shareUrl.value.trim(),
+      passcode: passcode.value.trim()
+    })
+    preview.value = r
+    picked.value = r.items.map((i) => i.fid)
+    notice.value = `解析到「${r.title || '未命名分享'}」，共 ${r.items.length} 个条目`
+  } catch (e: any) {
+    preview.value = null
+    error.value = e?.message || '解析分享失败'
+  } finally {
+    previewing.value = false
+  }
+}
+
+function togglePick(fid: string) {
+  picked.value = picked.value.includes(fid)
+    ? picked.value.filter((x) => x !== fid)
+    : [...picked.value, fid]
+}
+
+function allPicked() {
+  return !!preview.value && picked.value.length === preview.value.items.length
+}
+
+function toggleAll() {
+  if (!preview.value) return
+  picked.value = allPicked() ? [] : preview.value.items.map((i) => i.fid)
+}
+
 async function transfer() {
   const d = current.value
   if (!d) {
@@ -104,6 +167,14 @@ async function transfer() {
   }
   if (!shareUrl.value.trim()) {
     error.value = '粘贴一条夸克分享链接'
+    return
+  }
+  if (d.status === 'expired') {
+    error.value = '这个账号的 Cookie 已失效，先「重新体检」或重新绑定'
+    return
+  }
+  if (preview.value && picked.value.length === 0) {
+    error.value = '至少要勾一个条目'
     return
   }
   transferring.value = true
@@ -115,7 +186,8 @@ async function transfer() {
       driveId: d.id,
       shareUrl: shareUrl.value.trim(),
       passcode: passcode.value.trim(),
-      toDir: toDir.value.trim() || 'BookSaver'
+      toDir: toDir.value.trim() || 'BookSaver',
+      fids: preview.value ? picked.value : []
     })
     job.value = { jobId: r.jobId, status: 'queued', progress: 0 }
     stopPolling()
@@ -176,7 +248,8 @@ onBeforeUnmount(stopPolling)
   </p>
 
   <p v-if="notice" class="notice">{{ notice }}</p>
-  <p v-if="error" class="error">{{ error }}</p>
+  <p v-if="error && !drives.length" class="error">{{ error }}</p>
+
 
   <div class="grid">
     <section class="col">
@@ -240,9 +313,38 @@ onBeforeUnmount(stopPolling)
           <template v-if="!usable.length">（先绑定一个可用的账号）</template>
         </p>
 
-        <AppButton variant="primary" :disabled="transferring || !usable.length" @click="transfer">
-          {{ transferring ? '提交中…' : '开始转存' }}
-        </AppButton>
+        <div class="acts-line">
+          <AppButton size="sm" :disabled="previewing" @click="doPreview">
+            {{ previewing ? '解析中…' : '预览内容' }}
+          </AppButton>
+          <AppButton variant="primary" :disabled="transferring" @click="transfer">
+            {{ transferring ? '提交中…' : preview ? `转存选中（${picked.length}）` : '开始转存' }}
+          </AppButton>
+        </div>
+
+        <p v-if="error" class="error inline">{{ error }}</p>
+
+        <div v-if="preview" class="pv">
+          <div class="pv-head">
+            <button class="link" type="button" @click="toggleAll">
+              {{ allPicked() ? '取消全选' : '全选' }}
+            </button>
+            <span class="pv-title">{{ preview.title || '未命名分享' }} · {{ preview.items.length }} 项</span>
+          </div>
+          <ul class="pv-list">
+            <li v-for="it in preview.items" :key="it.fid">
+              <label>
+                <input
+                  type="checkbox"
+                  :checked="picked.includes(it.fid)"
+                  @change="togglePick(it.fid)"
+                />
+                <span class="pv-name">{{ it.name }}</span>
+                <span class="pv-size">{{ it.dir ? '文件夹' : size(it.size) }}</span>
+              </label>
+            </li>
+          </ul>
+        </div>
 
         <div v-if="job" class="job">
           <div class="j-bar"><i :style="{ width: Math.max(6, job.progress) + '%' }" /></div>
@@ -291,9 +393,15 @@ onBeforeUnmount(stopPolling)
             <li>粘到上面，点「验证并绑定」——会先真连一次夸克，通了才保存</li>
           </ol>
         </details>
-        <AppButton :disabled="binding || (!bindCookie && !mock)" @click="bind">
-          {{ binding ? '验证中…' : '验证并绑定' }}
+        <AppButton :disabled="binding" @click="bind">
+          {{ binding ? '验证中…（连夸克大概要几秒）' : '验证并绑定' }}
         </AppButton>
+
+        <div ref="bindMsgEl">
+          <p v-if="bindError" class="error">{{ bindError }}</p>
+          <p v-if="bindNotice" class="notice">{{ bindNotice }}</p>
+          <p v-if="binding" class="hint">正在用这条 Cookie 真连一次夸克，验证通过才写入本地库。</p>
+        </div>
       </div>
     </section>
   </div>
@@ -351,6 +459,10 @@ h1 {
   margin: 0 0 var(--sp-3);
   font-size: var(--fz-body-s);
   color: var(--warn);
+}
+
+.error.inline {
+  margin: var(--sp-3) 0 0;
 }
 
 .grid {
@@ -496,7 +608,10 @@ h1 {
   margin-bottom: 4px;
 }
 
-input,
+/* 只作用于表单控件：早先写成裸 input 选择器，把预览列表里的
+   checkbox 也撑成 width:100%，文件名被挤成 0 宽直接看不见 */
+.field input,
+.field input[type='text'],
 textarea,
 select {
   width: 100%;
@@ -510,11 +625,19 @@ select {
   font-family: inherit;
 }
 
-input:focus,
+.field input:focus,
 textarea:focus,
 select:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.pv-list input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 textarea {
@@ -538,6 +661,68 @@ textarea {
   margin-top: var(--sp-4);
   padding-top: var(--sp-3);
   border-top: 1px dashed var(--line-2);
+}
+
+.acts-line {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.pv {
+  margin-top: var(--sp-3);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-6);
+  overflow: hidden;
+}
+
+.pv-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 6px 10px;
+  background: var(--surface-2);
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.pv-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-list {
+  margin: 0;
+  padding: 6px 10px 8px;
+  list-style: none;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.pv-list li label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 3px 0;
+  font-size: var(--fz-caption);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.pv-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-size {
+  color: var(--ink-3);
+  white-space: nowrap;
 }
 
 .j-bar {

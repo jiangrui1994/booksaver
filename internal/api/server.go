@@ -69,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/drives/{id}/check", s.requireAuth(http.HandlerFunc(s.handleDriveCheck)))
 	mux.Handle("DELETE /api/v1/drives/{id}", s.requireAuth(http.HandlerFunc(s.handleDriveDelete)))
 	mux.Handle("POST /api/v1/transfers", s.requireAuth(http.HandlerFunc(s.handleTransferCreate)))
+	mux.Handle("POST /api/v1/transfers/preview", s.requireAuth(http.HandlerFunc(s.handleTransferPreview)))
 	mux.Handle("GET /api/v1/transfers/{id}", s.requireAuth(http.HandlerFunc(s.handleTransferGet)))
 
 	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。

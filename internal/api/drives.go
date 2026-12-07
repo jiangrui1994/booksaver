@@ -161,12 +161,62 @@ func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// TransferPayload 是转存任务的入参。
+// TransferPayload 是转存任务的入参。FIDs 为空代表「分享里有什么就转什么」。
 type TransferPayload struct {
-	DriveID  int64  `json:"driveId"`
-	ShareURL string `json:"shareUrl"`
-	Passcode string `json:"passcode"`
-	ToDir    string `json:"toDir"`
+	DriveID  int64    `json:"driveId"`
+	ShareURL string   `json:"shareUrl"`
+	Passcode string   `json:"passcode"`
+	ToDir    string   `json:"toDir"`
+	FIDs     []string `json:"fids"`
+}
+
+// handleTransferPreview 先把分享解开给用户看：常在分享里塞一堆无关文件，
+// 不给预览就只能整包转，转完还得自己删。
+func (s *Server) handleTransferPreview(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	var in TransferPayload
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")
+		return
+	}
+	d, err := s.st.GetDrive(r.Context(), claims.UserID, in.DriveID)
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, "NO_DRIVE", "先绑定一个网盘账号")
+		return
+	}
+	cookie, err := drive.Open(s.cfg.Secret, d.CookieEnc)
+	if err != nil {
+		writeErr(w, r, http.StatusConflict, "COOKIE_UNREADABLE", err.Error())
+		return
+	}
+	p, err := drive.New(d.Type, cookie, s.driveOpts())
+	if err != nil {
+		writeDriveErr(w, r, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+
+	var sh drive.Share
+	err = drive.GuardFor(d.ID, 0).Do(ctx, func(c context.Context) error {
+		var e error
+		sh, e = p.Share(c, in.ShareURL, in.Passcode)
+		return e
+	})
+	if err != nil {
+		writeDriveErr(w, r, err)
+		return
+	}
+
+	items := make([]map[string]any, 0, len(sh.Items))
+	for _, it := range sh.Items {
+		items = append(items, map[string]any{
+			"fid": it.FID, "name": it.Name, "dir": it.Dir, "size": it.Size,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"title": sh.Title, "total": sh.Total, "items": items,
+	})
 }
 
 // handleTransferCreate 建转存任务：立刻返回 jobId，真跑在后台。
@@ -235,22 +285,41 @@ func (s *Server) runTransfer(jobID, userID int64, in TransferPayload) {
 	}
 
 	_ = s.st.UpdateJob(ctx, jobID, "running", 30, "", "")
-	share, err := p.Share(ctx, in.ShareURL, in.Passcode)
+
+	// 同一个账号的所有网络操作都排队过 Guard：串行 + 间隔抖动 + 日上限。
+	guard := drive.GuardFor(d.ID, 0)
+	var share drive.Share
+	var saved int
+	err = guard.Do(ctx, func(c context.Context) error {
+		var e error
+		share, e = p.Share(c, in.ShareURL, in.Passcode)
+		if e != nil {
+			return e
+		}
+		_ = s.st.UpdateJob(ctx, jobID, "running", 60, "", "")
+		saved, e = p.Save(c, in.ShareURL, in.Passcode, in.ToDir, in.FIDs)
+		return e
+	})
 	if err != nil {
 		fail(codeOf(err), err.Error())
 		return
 	}
 
-	_ = s.st.UpdateJob(ctx, jobID, "running", 60, "", "")
-	saved, err := p.Save(ctx, in.ShareURL, in.Passcode, in.ToDir, nil)
-	if err != nil {
-		fail(codeOf(err), err.Error())
-		return
+	// names 只报真的转进去的那些：整包转和勾选转混在一起时，
+	// 报全量会让人以为「选 1 个怎么进去 2 本」。
+	picked := make(map[string]bool, len(in.FIDs))
+	for _, f := range in.FIDs {
+		picked[f] = true
 	}
-
 	names := make([]string, 0, len(share.Items))
 	for _, it := range share.Items {
+		if len(picked) > 0 && !picked[it.FID] {
+			continue
+		}
 		names = append(names, it.Name)
+	}
+	if saved > 0 && saved < len(names) {
+		names = names[:saved]
 	}
 	result := fmt.Sprintf(`{"files":%d,"names":%s,"toDir":%s,"driveType":%s,"shareTitle":%s}`,
 		saved, jsonList(names), jsonStrings(in.ToDir), jsonStrings(d.Type), jsonStrings(share.Title))

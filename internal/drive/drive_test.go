@@ -96,6 +96,29 @@ func TestMockShareAndSave(t *testing.T) {
 	}
 }
 
+// 节流：同账号的两次请求之间必须有间隔，日上限到了要明确拒绝。
+func TestGuardSpacingAndCap(t *testing.T) {
+	g := GuardFor(999, 2)
+	g.minGap = 120 * time.Millisecond
+	g.jitter = 1 * time.Millisecond
+
+	start := time.Now()
+	for i := 0; i < 2; i++ {
+		if err := g.Do(context.Background(), func(context.Context) error { return nil }); err != nil {
+			t.Fatalf("第 %d 次不应失败：%v", i+1, err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 120*time.Millisecond {
+		t.Fatalf("两次请求间隔只有 %v，节流没生效", elapsed)
+	}
+
+	err := g.Do(context.Background(), func(context.Context) error { return nil })
+	var de *Error
+	if !errors.As(err, &de) || de.Code != CodeRateLimited {
+		t.Fatalf("超过日上限应返回 RATE_LIMITED，实际 %v", err)
+	}
+}
+
 // 真实夸克接口对错 cookie 的反应：这里只验证「错误被翻成 COOKIE_EXPIRED」，
 // 不做任何写操作；没有网络时跳过，别让 CI 红。
 func TestQuarkCheckBadCookie(t *testing.T) {

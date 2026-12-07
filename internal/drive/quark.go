@@ -169,28 +169,51 @@ func (q *quark) Share(ctx context.Context, shareURL, passcode string) (Share, er
 		return Share{}, err
 	}
 
-	var d struct {
-		Title string `json:"title"`
-		Total int    `json:"total"`
-		List  []struct {
-			FID      string `json:"fid"`
-			Token    string `json:"share_fid_token"`
-			FileName string `json:"file_name"`
-			Dir      bool   `json:"dir"`
-			Size     int64  `json:"size"`
-		} `json:"list"`
+	// 分享常有多页（一页 50 条），必须翻完：只拿第一页会导致
+	// 「明明分享里有 120 个文件，转存只过了 50 个」这种没法解释的 bug。
+	type listItem struct {
+		FID      string `json:"fid"`
+		Token    string `json:"share_fid_token"`
+		FileName string `json:"file_name"`
+		Dir      bool   `json:"dir"`
+		Size     int64  `json:"size"`
 	}
-	q2 := "/1/clouddrive/share/sharepage/detail?pwd_id=" + url.QueryEscape(pid) +
-		"&stoken=" + url.QueryEscape(st) +
-		"&pdir_fid=0&force=0&_page=1&_size=50&_fetch_banner=0&_fetch_share=1&_fetch_total=1&_sort=file_type:asc,updated_at:desc"
-	if err := q.call(ctx, http.MethodGet, q2, nil, &d); err != nil {
-		return Share{}, err
+	out := Share{PwdID: pid}
+	seen := map[string]bool{}
+
+	for page := 1; page <= 10; page++ {
+		var d struct {
+			Title string     `json:"title"`
+			Total int        `json:"total"`
+			List  []listItem `json:"list"`
+		}
+		p := fmt.Sprintf("/1/clouddrive/share/sharepage/detail?pwd_id=%s&stoken=%s&pdir_fid=0&force=0&_page=%d&_size=50&_fetch_banner=0&_fetch_share=1&_fetch_total=1&_sort=file_type:asc,updated_at:desc",
+			url.QueryEscape(pid), url.QueryEscape(st), page)
+		if err := q.call(ctx, http.MethodGet, p, nil, &d); err != nil {
+			if page == 1 {
+				return Share{}, err
+			}
+			break // 后面几页失败不算整单失败，已拿到的照用
+		}
+		if page == 1 {
+			out.Title = d.Title
+			out.Total = d.Total
+		}
+		if len(d.List) == 0 {
+			break
+		}
+		for _, it := range d.List {
+			if seen[it.FID] {
+				continue
+			}
+			seen[it.FID] = true
+			out.Items = append(out.Items, Item{FID: it.FID, Token: it.Token, Name: it.FileName, Dir: it.Dir, Size: it.Size})
+		}
+		if out.Total > 0 && len(out.Items) >= out.Total {
+			break
+		}
 	}
 
-	out := Share{PwdID: pid, Title: d.Title, Total: d.Total}
-	for _, it := range d.List {
-		out.Items = append(out.Items, Item{FID: it.FID, Token: it.Token, Name: it.FileName, Dir: it.Dir, Size: it.Size})
-	}
 	if len(out.Items) == 0 {
 		return out, errf(CodeShareInvalid, "分享里没东西（可能是空目录或已被取消）")
 	}

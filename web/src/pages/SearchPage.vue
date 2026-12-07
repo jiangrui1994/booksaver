@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import BookCard from '../components/BookCard.vue'
+import TransferDialog from '../components/TransferDialog.vue'
 import { searchStream, type SearchBook, type SearchEvent, ApiError } from '../api/client'
 
 const route = useRoute()
@@ -18,6 +19,8 @@ const failed = ref(0)
 const totalSources = ref(0)
 const stage = ref('')
 const abort = ref<AbortController | null>(null)
+/** 点「转存网盘」时记下这本书，弹窗里把目录预填成 BookSaver/书名 */
+const transferFor = ref<SearchBook | null>(null)
 
 const hotWords = ['诡秘之主', '三体', '大奉打更人', '凡人修仙传', '道诡异仙', '剑来']
 
@@ -211,7 +214,7 @@ onMounted(() => {
       <BookCard v-for="b in books" :key="b.key" :book="b">
         <template #actions>
           <AppButton variant="primary" size="sm" @click="openBook(b)">在线阅读</AppButton>
-          <AppButton size="sm">转存网盘</AppButton>
+          <AppButton size="sm" @click="transferFor = b">转存网盘</AppButton>
         </template>
       </BookCard>
     </div>
@@ -224,6 +227,13 @@ onMounted(() => {
     </p>
     <p v-else>换个关键词，或者少写几个字再试。</p>
   </section>
+
+  <TransferDialog
+    v-if="transferFor"
+    :title="transferFor.title"
+    :default-dir="'BookSaver/' + transferFor.title"
+    @close="transferFor = null"
+  />
 </template>
 
 <style scoped>

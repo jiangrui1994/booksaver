@@ -97,12 +97,17 @@ if (token) {
 const routes = {
   home: '/',
   search: '/?q=' + encodeURIComponent('诡秘之主'),
+  'transfer-dialog': '/?q=' + encodeURIComponent('诡秘之主'),
+  'transfer-preview': '/?q=' + encodeURIComponent('诡秘之主'),
+  'transfer-done': '/?q=' + encodeURIComponent('诡秘之主'),
   sources: '/sources',
   'source-debug': '/sources?debug=' + (process.env.SHOT_DEBUG_ID || '1213'),
   shelf: '/shelf',
   tasks: '/tasks',
   'tasks-missing': '/tasks',
   drives: '/drives',
+  'drives-preview': '/drives',
+  'drives-bind': '/drives',
   reader:
     '/read?source=' +
     (process.env.SHOT_SOURCE_ID || '1213') +
@@ -128,7 +133,7 @@ const routes = {
 }
 
 // 搜索页真的会并发打真实站点，要等流式结果落定
-const waits = { search: 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
+const waits = { search: 14000, 'transfer-dialog': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
 
 for (const name of shots) {
   const key = name.replace(/\.png$/, '').replace(/^app-/, '')
@@ -159,6 +164,73 @@ for (const name of shots) {
   if (key === 'tasks-missing') {
     await send('Runtime.evaluate', {
       expression: "document.querySelector('.missing .link')?.click()"
+    })
+    await sleep(500)
+  }
+  // 网盘页：填一条分享链接并点「预览内容」，把勾选清单拍进来
+  if (key === 'drives-preview') {
+    await send('Runtime.evaluate', {
+      expression: `(() => {
+        const inp = document.querySelector('input[placeholder*="quark"]') || document.querySelector('input');
+        if (!inp) return 'no input';
+        inp.value = 'https://pan.quark.cn/s/abc123def';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        return 'ok';
+      })()`
+    })
+    await sleep(300)
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('button')].find(b => b.textContent.includes('预览内容'))?.click()"
+    })
+    await sleep(2200)
+  }
+  // 搜索结果卡上的「转存网盘」应该弹出转存面板（以前是个死按钮）
+  if (key === 'transfer-dialog' || key === 'transfer-preview' || key === 'transfer-done') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('button')].find(b => b.textContent.includes('转存网盘'))?.click()"
+    })
+    await sleep(1200)
+  }
+  if (key === 'transfer-preview' || key === 'transfer-done') {
+    await send('Runtime.evaluate', {
+      expression: `(() => {
+        const inp = document.querySelector('.panel input[type=url]');
+        if (!inp) return 'no input';
+        inp.value = 'https://pan.quark.cn/s/abc123def';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        return 'ok';
+      })()`
+    })
+    await sleep(300)
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.panel button')].find(b => b.textContent.includes('先看里面有什么'))?.click()"
+    })
+    await sleep(2000)
+  }
+  if (key === 'transfer-done') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.panel button')].find(b => b.textContent.includes('转存选中'))?.click()"
+    })
+    await sleep(3500)
+  }
+  // 绑定表单：填一条 Cookie 后点「验证并绑定」，确认结果就显示在按钮下面
+  if (key === 'drives-bind') {
+    await send('Runtime.evaluate', {
+      expression: `(() => {
+        const ta = document.querySelector('textarea');
+        if (!ta) return 'no textarea';
+        ta.value = 'kps=testcookie; kp=1; _uid=1';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        return 'ok';
+      })()`
+    })
+    await sleep(300)
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('button')].find(b => b.textContent.includes('验证并绑定'))?.click()"
+    })
+    await sleep(2500)
+    await send('Runtime.evaluate', {
+      expression: "document.querySelector('.grid .col:nth-child(2) .card:last-child')?.scrollIntoView({block:'center'})"
     })
     await sleep(500)
   }

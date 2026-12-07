@@ -515,11 +515,27 @@ export interface TransferJob {
   result?: { files?: number; names?: string[]; toDir?: string; shareTitle?: string }
 }
 
+export interface ShareItem {
+  fid: string
+  name: string
+  dir: boolean
+  size: number
+}
+
+/** 先把分享解开看内容，避免整包转一堆无关文件 */
+export function previewTransfer(body: { driveId: number; shareUrl: string; passcode: string }) {
+  return request<{ title: string; total: number; items: ShareItem[] }>('/api/v1/transfers/preview', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  })
+}
+
 export function createTransfer(body: {
   driveId: number
   shareUrl: string
   passcode: string
   toDir: string
+  fids?: string[]
 }) {
   return request<{ jobId: number; status: string }>('/api/v1/transfers', {
     method: 'POST',
