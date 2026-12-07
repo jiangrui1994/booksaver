@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { createExport, downloadExport, fetchExport, type ExportJob } from '../api/client'
 
 const props = defineProps<{ bookSourceId: number; title: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
+const router = useRouter()
 
 const job = ref<ExportJob | null>(null)
 const format = ref<'txt' | 'epub'>('epub')
@@ -64,6 +66,11 @@ async function save() {
 }
 
 onBeforeUnmount(stopPolling)
+
+function gotoTasks() {
+  emit('close')
+  void router.push('/tasks')
+}
 </script>
 
 <template>
@@ -115,10 +122,31 @@ onBeforeUnmount(stopPolling)
         <template v-else>导出失败</template>
       </p>
 
+      <div v-if="job.status === 'done'" class="mix">
+        <p class="mix-line">
+          写入 <b class="num">{{ job.written || 0 }}</b> 章<template v-if="job.stitched">
+          ，其中 <b class="num accent">{{ job.stitched }}</b> 章是用其他来源补齐的</template
+          ><template v-if="job.remaining">
+          ，仍有 <b class="num warn">{{ job.remaining }}</b> 章没抓到</template
+          >。
+        </p>
+        <p v-if="job.mixSources && job.mixSources.length" class="mix-src">
+          缝合来源：{{ job.mixSources.join('、') }}
+        </p>
+      </div>
+
       <p v-if="job.status === 'failed'" class="err">{{ job.error || '未知错误' }}</p>
       <p v-if="errMsg" class="err">{{ errMsg }}</p>
 
       <div class="acts">
+        <button
+          v-if="job.status === 'done' || job.status === 'failed'"
+          class="cta ghost"
+          type="button"
+          @click="gotoTasks"
+        >
+          去任务中心
+        </button>
         <button v-if="job.status === 'done'" class="cta" type="button" @click="save">
           下载 {{ job.fileName }}
         </button>
@@ -272,6 +300,34 @@ onBeforeUnmount(stopPolling)
   color: var(--warn);
   font-size: var(--fz-body-s);
   margin: 0 0 var(--sp-3);
+}
+
+.mix {
+  margin: 0 0 var(--sp-3);
+  padding: var(--sp-3);
+  background: var(--surface-2);
+  border-radius: var(--r-6);
+}
+
+.mix-line {
+  margin: 0;
+  font-size: var(--fz-body-s);
+  color: var(--ink-2);
+  line-height: 1.8;
+}
+
+.mix-line .accent {
+  color: var(--accent);
+}
+
+.mix-line .warn {
+  color: var(--warn);
+}
+
+.mix-src {
+  margin: 4px 0 0;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
 }
 
 .acts {

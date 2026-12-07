@@ -12,6 +12,7 @@ const router = createRouter({
     { path: '/shelf', name: 'shelf', component: () => import('./pages/ShelfPage.vue') },
     { path: '/read', name: 'reader', component: () => import('./pages/ReaderPage.vue') },
     { path: '/sources', name: 'sources', component: () => import('./pages/SourcesPage.vue') },
+    { path: '/tasks', name: 'tasks', component: () => import('./pages/TasksPage.vue') },
     { path: '/login', name: 'login', component: () => import('./pages/LoginPage.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]

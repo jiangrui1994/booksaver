@@ -100,6 +100,8 @@ const routes = {
   sources: '/sources',
   'source-debug': '/sources?debug=' + (process.env.SHOT_DEBUG_ID || '1213'),
   shelf: '/shelf',
+  tasks: '/tasks',
+  'tasks-missing': '/tasks',
   reader:
     '/read?source=' +
     (process.env.SHOT_SOURCE_ID || '1213') +
@@ -151,6 +153,13 @@ for (const name of shots) {
       expression: "document.querySelector('.toc-btn')?.click()"
     })
     await sleep(900)
+  }
+  // 任务中心：展开第一个任务的缺章清单
+  if (key === 'tasks-missing') {
+    await send('Runtime.evaluate', {
+      expression: "document.querySelector('.missing .link')?.click()"
+    })
+    await sleep(500)
   }
   const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   writeFileSync(`${outDir}\\${name}`, Buffer.from(data, 'base64'))

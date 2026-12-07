@@ -262,6 +262,32 @@ func (s *Store) LookupBookSource(ctx context.Context, sourceID int64, url string
 	return bsID, bookID, err
 }
 
+// ListSiblingBookSources 取同一本书在其他书源上的记录，用于缺章缝合。
+// 按「章节数多、最近更新」优先，缝合时先试最可能全的那个源。
+func (s *Store) ListSiblingBookSources(ctx context.Context, bookID, excludeBSID int64) ([]BookSourceRef, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT bs.id, b.id, bs.source_id, COALESCE(bs.url,''), b.title, b.author, COALESCE(b.cover,''), COALESCE(b.intro,''),
+		       COALESCE(bs.latest_chapter,''), COALESCE(bs.chapter_count,0)
+		FROM book_sources bs JOIN books b ON b.id = bs.book_id
+		WHERE bs.book_id = ? AND bs.id <> ? AND COALESCE(bs.url,'') <> ''
+		ORDER BY COALESCE(bs.chapter_count,0) DESC, bs.updated_at DESC`, bookID, excludeBSID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []BookSourceRef
+	for rows.Next() {
+		var r BookSourceRef
+		if err := rows.Scan(&r.BookSourceID, &r.BookID, &r.SourceID, &r.BookURL, &r.Title, &r.Author,
+			&r.Cover, &r.Intro, &r.LatestChapter, &r.ChapterCount); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // GetBookSourceRef 取一条 book_sources 及其所属书的信息。
 func (s *Store) GetBookSourceRef(ctx context.Context, bsID int64) (BookSourceRef, error) {
 	var ref BookSourceRef

@@ -60,6 +60,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/exports", s.requireAuth(http.HandlerFunc(s.handleExportCreate)))
 	mux.Handle("GET /api/v1/exports/{id}", s.requireAuth(http.HandlerFunc(s.handleExportGet)))
 	mux.Handle("GET /api/v1/exports/{id}/file", s.requireAuth(http.HandlerFunc(s.handleExportDownload)))
+	mux.Handle("GET /api/v1/jobs", s.requireAuth(http.HandlerFunc(s.handleJobsList)))
+	mux.Handle("DELETE /api/v1/jobs/{id}", s.requireAuth(http.HandlerFunc(s.handleJobDelete)))
 
 	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。
 	mux.Handle("POST /api/v1/sources/import", s.requireAdmin(s.handleSourceImport))

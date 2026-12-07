@@ -93,6 +93,10 @@ type exportStatus struct {
 	Chapters  int    `json:"chapters,omitempty"`
 	Written   int    `json:"written,omitempty"`
 	Failed    int    `json:"failed,omitempty"`
+	Stitched  int    `json:"stitched,omitempty"`
+	Remaining int    `json:"remaining,omitempty"`
+	MixSources []string `json:"mixSources,omitempty"`
+	FailedTitles []string `json:"failedTitles,omitempty"`
 	FileName  string `json:"fileName,omitempty"`
 	FileSize  int64  `json:"fileSize,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -130,12 +134,18 @@ func (s *Server) handleExportGet(w http.ResponseWriter, r *http.Request) {
 	}
 	if job.Result != "" {
 		var stat struct {
-			Chapters int `json:"chapters"`
-			Failed   int `json:"failed"`
-			Written  int `json:"written"`
+			Chapters  int      `json:"chapters"`
+			Failed    int      `json:"failed"`
+			Written   int      `json:"written"`
+			Stitched  int      `json:"stitched"`
+			Remaining int      `json:"remaining"`
+			Sources   []string `json:"sources"`
+			FailedTitles []string `json:"failedTitles"`
 		}
 		if json.Unmarshal([]byte(job.Result), &stat) == nil {
 			resp.Chapters, resp.Failed, resp.Written = stat.Chapters, stat.Failed, stat.Written
+			resp.Stitched, resp.Remaining, resp.MixSources = stat.Stitched, stat.Remaining, stat.Sources
+			resp.FailedTitles = stat.FailedTitles
 		}
 	}
 	if job.Status == "done" {
@@ -229,7 +239,7 @@ func (s *Server) runExport(jobID, userID int64, ref store.BookSourceRef, format 
 		chapters = chapters[:exportMaxChapters]
 	}
 
-	_, sourceName, config, err := s.st.GetSourceConfig(ctx, ref.SourceID)
+	sourceName, _, config, err := s.st.GetSourceConfig(ctx, ref.SourceID)
 	if err != nil {
 		fail("BAD_SOURCE", "读取书源配置失败，可能该源已被删除")
 		return
@@ -311,6 +321,13 @@ func (s *Server) runExport(jobID, userID int64, ref store.BookSourceRef, format 
 		return
 	}
 
+	// 主源缺的章，去同一本书的其他源按标题补齐（只补进产物，不写主源缓存）
+	stitched := stitchResult{}
+	if failed > 0 {
+		_ = s.st.UpdateJob(ctx, jobID, "running", 96, "", "")
+		stitched = s.stitchInto(ctx, ref, chapters, bodies)
+	}
+
 	book := export.Book{Title: ref.Title, Author: ref.Author, Intro: ref.Intro, Source: sourceName}
 	out := make([]export.Chapter, 0, len(chapters))
 	for i, ch := range chapters {
@@ -344,11 +361,27 @@ func (s *Server) runExport(jobID, userID int64, ref store.BookSourceRef, format 
 		return
 	}
 
-	_ = s.st.UpdateJobResult(ctx, jobID, fmt.Sprintf(`{"chapters":%d,"failed":%d,"written":%d}`,
-		len(chapters), failed, len(out)))
+	_ = s.st.UpdateJobResult(ctx, jobID, fmt.Sprintf(`{"chapters":%d,"failed":%d,"written":%d,"stitched":%d,"remaining":%d,"sources":%s,"failedTitles":%s}`,
+		len(chapters), failed, len(out), stitched.Filled, stitched.Remaining, jsonList(stitched.Sources), jsonList(missingTitles(chapters, bodies, 20))))
 	_ = s.st.UpdateJob(ctx, jobID, "done", 100, "", "")
 	slog.Info("导出完成", "job", jobID, "format", format, "chapters", len(out),
-		"failed", failed, "ms", time.Since(start).Milliseconds())
+		"failed", failed, "stitched", stitched.Filled, "ms", time.Since(start).Milliseconds())
+}
+
+// missingTitles 给出还没抓到正文的章节标题，最多 limit 条：前端要能告诉用户
+// 「哪几章缺了」，光给个数字等于什么都没说。
+func missingTitles(chapters []store.ChapterRow, bodies []string, limit int) []string {
+	out := make([]string, 0, limit)
+	for i := range chapters {
+		if bodies[i] != "" {
+			continue
+		}
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, chapters[i].Title)
+	}
+	return out
 }
 
 func errText(err error) string {
@@ -356,6 +389,18 @@ func errText(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// jsonList 把字符串切片编成 JSON 数组字面量，空切片给 []，避免拼出 null。
+func jsonList(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 func contentTypeOf(format string) string {

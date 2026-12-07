@@ -123,6 +123,12 @@ func (s *Store) UpdateJobResult(ctx context.Context, id int64, result string) er
 	return err
 }
 
+// DeleteJob 删任务记录（文件由 api 层负责删）。
+func (s *Store) DeleteJob(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
+	return err
+}
+
 // FailStaleJobs 在启动时清理上一次进程遗留的 queued/running 任务。
 func (s *Store) FailStaleJobs(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `

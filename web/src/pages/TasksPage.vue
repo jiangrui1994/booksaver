@@ -1,0 +1,468 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import AppButton from '../components/AppButton.vue'
+import {
+  createExport,
+  deleteJob,
+  downloadExport,
+  fetchJobs,
+  type JobRow
+} from '../api/client'
+
+const router = useRouter()
+const items = ref<JobRow[]>([])
+const loading = ref(true)
+const error = ref('')
+const notice = ref('')
+const busyId = ref<number | null>(null)
+const filter = ref<'all' | 'running' | 'done' | 'failed'>('all')
+const openTitles = ref<number[]>([])
+
+let timer: number | undefined
+
+const counts = computed(() => {
+  const c = { all: items.value.length, running: 0, done: 0, failed: 0 }
+  for (const j of items.value) {
+    if (j.status === 'done') c.done++
+    else if (j.status === 'failed') c.failed++
+    else c.running++
+  }
+  return c
+})
+
+const shown = computed(() => {
+  if (filter.value === 'all') return items.value
+  if (filter.value === 'running') {
+    return items.value.filter((j) => j.status === 'queued' || j.status === 'running')
+  }
+  return items.value.filter((j) => j.status === filter.value)
+})
+
+const hasRunning = computed(() => items.value.some((j) => j.status === 'queued' || j.status === 'running'))
+
+async function load(silent = false) {
+  if (!silent) loading.value = true
+  try {
+    const r = await fetchJobs(50)
+    items.value = r.items || []
+    error.value = ''
+  } catch (e: any) {
+    error.value = e?.message || '任务读取失败'
+  } finally {
+    loading.value = false
+  }
+  // 有任务在跑就每分钟拉一次，全都跑完了就停，别一直空转
+  if (hasRunning.value) {
+    if (!timer) timer = window.setInterval(() => void load(true), 1500)
+  } else if (timer) {
+    window.clearInterval(timer)
+    timer = undefined
+  }
+}
+
+async function remove(j: JobRow) {
+  busyId.value = j.jobId
+  notice.value = ''
+  try {
+    await deleteJob(j.jobId)
+    items.value = items.value.filter((x) => x.jobId !== j.jobId)
+    notice.value = `已删除任务 #${j.jobId} 及其文件`
+  } catch (e: any) {
+    error.value = e?.message || '删除失败'
+  } finally {
+    busyId.value = null
+  }
+}
+
+async function again(j: JobRow) {
+  if (!j.bookSourceId || !j.format) return
+  busyId.value = j.jobId
+  try {
+    const r = await createExport(j.bookSourceId, j.format as 'txt' | 'epub')
+    notice.value = `已重新发起导出 #${r.jobId}`
+    await load(true)
+  } catch (e: any) {
+    error.value = e?.message || '重新导出发起失败'
+  } finally {
+    busyId.value = null
+  }
+}
+
+function save(j: JobRow) {
+  void downloadExport(j.jobId, j.fileName || `job_${j.jobId}.${j.format || 'txt'}`)
+}
+
+function toggleTitles(jobId: number) {
+  openTitles.value = openTitles.value.includes(jobId)
+    ? openTitles.value.filter((x) => x !== jobId)
+    : [...openTitles.value, jobId]
+}
+
+function size(n?: number) {
+  if (!n) return '—'
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+function when(ts?: number) {
+  if (!ts) return ''
+  const d = new Date(ts * 1000)
+  const pad = (v: number) => String(v).padStart(2, '0')
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function statusText(j: JobRow) {
+  if (j.status === 'done') return '已完成'
+  if (j.status === 'failed') return '失败'
+  if (j.status === 'running') return `导出中 ${j.progress}%`
+  return '排队中'
+}
+
+onMounted(() => void load())
+onBeforeUnmount(() => {
+  if (timer) window.clearInterval(timer)
+})
+</script>
+
+<template>
+  <section class="head">
+    <div>
+      <h1>任务中心</h1>
+      <p class="muted">
+        抓章、拼文件都在后台跑，关掉页面也不会中断。缺章会用同一本书的其他来源补齐，补了几章、还差几章都写在这里。
+      </p>
+    </div>
+    <AppButton size="sm" :disabled="loading" @click="load()">刷新</AppButton>
+  </section>
+
+  <div class="tabs">
+    <button
+      v-for="t in (['all', 'running', 'done', 'failed'] as const)"
+      :key="t"
+      class="tab"
+      :class="{ on: filter === t }"
+      type="button"
+      @click="filter = t"
+    >
+      {{ { all: '全部', running: '进行中', done: '已完成', failed: '失败' }[t] }}
+      <span class="num">{{ counts[t] }}</span>
+    </button>
+  </div>
+
+  <p v-if="notice" class="notice">{{ notice }}</p>
+
+  <section v-if="error" class="state">
+    <p>{{ error }}</p>
+    <AppButton size="sm" @click="load()">重试</AppButton>
+  </section>
+
+  <section v-else-if="loading" class="list">
+    <div v-for="i in 3" :key="i" class="row sk" />
+  </section>
+
+  <section v-else-if="!shown.length" class="state empty">
+    <h2>{{ filter === 'all' ? '还没有任务' : '这个分类下暂时没有任务' }}</h2>
+    <p>在阅读页点「导出」，选 TXT 或 EPUB，任务就会出现在这里。</p>
+    <AppButton size="sm" @click="router.push('/')">去找书</AppButton>
+  </section>
+
+  <section v-else class="list">
+    <article v-for="j in shown" :key="j.jobId" class="row">
+      <div class="line1">
+        <h3 class="title">
+          {{ j.title || '（已删除的书）' }}
+          <span class="fmt">{{ (j.format || '').toUpperCase() }}</span>
+        </h3>
+        <span class="st" :class="j.status">{{ statusText(j) }}</span>
+      </div>
+
+      <div class="bar" v-if="j.status === 'running' || j.status === 'queued'">
+        <i :style="{ width: Math.max(4, j.progress) + '%' }" />
+      </div>
+
+      <p class="stats">
+        <span>共 <b class="num">{{ j.chapters || 0 }}</b> 章</span>
+        <span>写入 <b class="num">{{ j.written || 0 }}</b></span>
+        <span :class="{ hot: j.stitched > 0 }">缝合 <b class="num">{{ j.stitched || 0 }}</b></span>
+        <span :class="{ warn: j.remaining > 0 }">仍缺 <b class="num">{{ j.remaining || 0 }}</b></span>
+        <span v-if="j.elapsedMs">耗时 <b class="num">{{ (j.elapsedMs / 1000).toFixed(1) }}s</b></span>
+        <span v-if="j.fileSize">文件 <b class="num">{{ size(j.fileSize) }}</b></span>
+      </p>
+
+      <p v-if="j.error" class="err">{{ j.error }}</p>
+
+      <div v-if="j.failedTitles && j.failedTitles.length" class="missing">
+        <button class="link" type="button" @click="toggleTitles(j.jobId)">
+          {{ openTitles.includes(j.jobId) ? '收起缺章清单' : `看看缺了哪 ${j.failedTitles.length} 章` }}
+        </button>
+        <ul v-if="openTitles.includes(j.jobId)">
+          <li v-for="(t, i) in j.failedTitles" :key="i">{{ t }}</li>
+        </ul>
+      </div>
+
+      <div class="acts">
+        <span class="ts">{{ when(j.createdAt) }}<template v-if="j.finishedAt"> → {{ when(j.finishedAt) }}</template></span>
+        <div class="btns">
+          <AppButton v-if="j.status === 'done' && j.downloadUrl" size="sm" variant="primary" @click="save(j)">
+            下载
+          </AppButton>
+          <AppButton
+            v-if="j.status === 'done' || j.status === 'failed'"
+            size="sm"
+            :disabled="busyId === j.jobId"
+            @click="again(j)"
+          >
+            再导一次
+          </AppButton>
+          <button
+            v-if="j.status === 'done' || j.status === 'failed'"
+            class="link danger"
+            type="button"
+            :disabled="busyId === j.jobId"
+            @click="remove(j)"
+          >
+            {{ busyId === j.jobId ? '删除中…' : '删除' }}
+          </button>
+        </div>
+      </div>
+    </article>
+  </section>
+</template>
+
+<style scoped>
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-6);
+}
+
+h1 {
+  font-family: var(--font-serif);
+  font-size: var(--fz-h1);
+  margin: 0 0 var(--sp-2);
+}
+
+.muted {
+  color: var(--ink-3);
+  font-size: var(--fz-body-s);
+  margin: 0;
+  max-width: 62ch;
+  line-height: 1.7;
+}
+
+.tabs {
+  display: flex;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-5);
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--fz-body-s);
+  padding: var(--sp-2) var(--sp-3);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab.on {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.tab .num {
+  font-size: 11px;
+  color: var(--ink-3);
+  background: var(--surface-2);
+  border-radius: 10px;
+  padding: 0 6px;
+}
+
+.notice {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fz-body-s);
+  color: var(--accent);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.row {
+  padding: var(--sp-4);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+}
+
+.row.sk {
+  height: 108px;
+  background: var(--surface-2);
+  border-style: dashed;
+}
+
+.line1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.title {
+  font-family: var(--font-serif);
+  font-size: var(--fz-h3);
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fmt {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+
+.st {
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.st.done {
+  color: var(--accent);
+}
+
+.st.failed {
+  color: var(--warn);
+}
+
+.bar {
+  height: 3px;
+  background: var(--line-2);
+  border-radius: 2px;
+  overflow: hidden;
+  margin: var(--sp-3) 0 0;
+}
+
+.bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 260ms ease;
+}
+
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.stats b {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.stats .hot b {
+  color: var(--accent);
+}
+
+.stats .warn b {
+  color: var(--warn);
+}
+
+.err {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fz-caption);
+  color: var(--warn);
+}
+
+.missing {
+  margin-top: var(--sp-2);
+}
+
+.link {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--fz-caption);
+  cursor: pointer;
+  padding: 0;
+}
+
+.link:hover {
+  color: var(--ink);
+}
+
+.link.danger:hover {
+  color: var(--warn);
+}
+
+.missing ul {
+  margin: var(--sp-2) 0 0;
+  padding-left: var(--sp-4);
+  font-size: var(--fz-caption);
+  color: var(--ink-2);
+  line-height: 1.9;
+}
+
+.acts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px dashed var(--line-2);
+}
+
+.ts {
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.btns {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.state {
+  padding: var(--sp-10) 0;
+  color: var(--ink-2);
+}
+
+.state h2 {
+  font-family: var(--font-serif);
+  color: var(--ink);
+  font-size: var(--fz-h2);
+  margin: 0 0 var(--sp-2);
+}
+
+.state p {
+  font-size: var(--fz-body-s);
+  margin: 0 0 var(--sp-3);
+}
+</style>

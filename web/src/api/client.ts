@@ -387,7 +387,7 @@ export function saveProgress(bookId: number, body: { bookSourceId: number; chapt
   })
 }
 
-/** 源站封面基本都有防盗链，走服务端代理取图 */
+/** 导出任务：进度、缺章、缝合来源都在这一份里 */
 export interface ExportJob {
   jobId: number
   status: 'queued' | 'running' | 'done' | 'failed'
@@ -395,11 +395,41 @@ export interface ExportJob {
   format: 'txt' | 'epub'
   title?: string
   chapters?: number
+  written?: number
+  failed?: number
+  stitched?: number
+  remaining?: number
+  mixSources?: string[]
+  failedTitles?: string[]
   fileName?: string
   fileSize?: number
   error?: string
   elapsedMs?: number
   downloadUrl?: string
+}
+
+/** 任务中心一行 */
+export interface JobRow {
+  jobId: number
+  type: string
+  status: 'queued' | 'running' | 'done' | 'failed'
+  progress: number
+  format: 'txt' | 'epub' | ''
+  bookSourceId: number
+  title: string
+  chapters: number
+  written: number
+  failed: number
+  stitched: number
+  remaining: number
+  failedTitles?: string[]
+  fileName?: string
+  fileSize?: number
+  downloadUrl?: string
+  error?: string
+  createdAt: number
+  finishedAt?: number
+  elapsedMs?: number
 }
 
 /** 发起导出（TXT / EPUB），立刻返回任务号，抓章在服务端后台跑 */
@@ -431,6 +461,16 @@ export async function downloadExport(jobId: number, fileName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 4000)
 }
 
+/** 任务中心：列出当前账号的导出任务（管理员的还能看到别人的） */
+export function fetchJobs(limit = 20) {
+  return request<{ items: JobRow[]; total: number }>(`/api/v1/jobs?limit=${limit}`)
+}
+
+export function deleteJob(jobId: number) {
+  return request<{ ok: boolean }>(`/api/v1/jobs/${jobId}`, { method: 'DELETE' })
+}
+
+/** 源站封面基本都有防盗链，走服务端代理取图 */
 export function imgUrl(url?: string) {
   if (!url) return ''
   if (url.startsWith('data:') || url.startsWith('/api/')) return url

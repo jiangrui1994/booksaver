@@ -1,0 +1,140 @@
+package api
+
+// 任务中心：列出当前用户的导出任务、删除记录、清理文件。
+// 重试不做专门接口——前端拿原任务的 bookSourceId + format 重新 POST /exports 即可，
+// 多一条路由就多一份状态要维护。
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/booksaver/booksaver/internal/store"
+)
+
+type jobItem struct {
+	JobID      int64  `json:"jobId"`
+	Type       string `json:"type"`
+	Status     string `json:"status"`
+	Progress   int    `json:"progress"`
+	Format     string `json:"format"`
+	BookSourceID int64 `json:"bookSourceId"`
+	Title      string `json:"title"`
+	Chapters   int    `json:"chapters"`
+	Written    int    `json:"written"`
+	Failed     int    `json:"failed"`
+	Stitched   int    `json:"stitched"`
+	Remaining  int    `json:"remaining"`
+	FailedTitles []string `json:"failedTitles,omitempty"`
+	FileName   string `json:"fileName,omitempty"`
+	FileSize   int64  `json:"fileSize,omitempty"`
+	Download   string `json:"downloadUrl,omitempty"`
+	Error      string `json:"error,omitempty"`
+	CreatedAt  int64  `json:"createdAt"`
+	FinishedAt int64  `json:"finishedAt,omitempty"`
+	ElapsedMS  int64  `json:"elapsedMs,omitempty"`
+}
+
+func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	rows, err := s.st.ListJobs(r.Context(), claims.UserID, limit)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取任务列表失败")
+		return
+	}
+
+	items := make([]jobItem, 0, len(rows))
+	for _, j := range rows {
+		var payload store.ExportPayload
+		_ = json.Unmarshal([]byte(j.Payload), &payload)
+		it := jobItem{
+			JobID: j.ID, Type: j.Type, Status: j.Status, Progress: j.Progress,
+			Format: payload.Format, BookSourceID: payload.BookSourceID,
+			Error: j.ErrorMsg, CreatedAt: j.CreatedAt.Unix(),
+		}
+		if !j.FinishedAt.IsZero() {
+			it.FinishedAt = j.FinishedAt.Unix()
+			it.ElapsedMS = j.FinishedAt.Sub(j.CreatedAt).Milliseconds()
+		}
+		if j.Result != "" {
+			var stat struct {
+				Chapters  int      `json:"chapters"`
+				Written   int      `json:"written"`
+				Failed    int      `json:"failed"`
+				Stitched  int      `json:"stitched"`
+				Remaining int      `json:"remaining"`
+				Sources   []string `json:"sources"`
+				FailedTitles []string `json:"failedTitles"`
+			}
+			if json.Unmarshal([]byte(j.Result), &stat) == nil {
+				it.Chapters, it.Written, it.Failed = stat.Chapters, stat.Written, stat.Failed
+				it.Stitched, it.Remaining = stat.Stitched, stat.Remaining
+				it.FailedTitles = stat.FailedTitles
+			}
+		}
+		if ref, err := s.st.GetBookSourceRef(r.Context(), payload.BookSourceID); err == nil {
+			it.Title = ref.Title
+			if it.Chapters == 0 {
+				it.Chapters = ref.ChapterCount
+			}
+		}
+		if j.Status == "done" {
+			path := s.exportPath(j.ID, payload.Format)
+			if st, err := os.Stat(path); err == nil {
+				it.FileName = baseName(path)
+				it.FileSize = st.Size()
+				it.Download = "/api/v1/exports/" + strconv.FormatInt(j.ID, 10) + "/file"
+			}
+		}
+		items = append(items, it)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+}
+
+func (s *Server) handleJobDelete(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "任务号不合法")
+		return
+	}
+	job, err := s.st.GetJob(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "任务不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取任务失败")
+		return
+	}
+	if job.UserID != claims.UserID && claims.Role != "admin" {
+		writeErr(w, r, http.StatusForbidden, "FORBIDDEN", "无权删除该任务")
+		return
+	}
+	if job.Status == "running" || job.Status == "queued" {
+		writeErr(w, r, http.StatusConflict, "RUNNING", "任务还在跑，等它结束再删")
+		return
+	}
+	var payload store.ExportPayload
+	_ = json.Unmarshal([]byte(job.Payload), &payload)
+	if payload.Format != "" {
+		_ = os.Remove(s.exportPath(id, payload.Format))
+	}
+	if err := s.st.DeleteJob(r.Context(), id); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "删除任务失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// baseName 只取路径最后一段，避免把服务器目录结构回给前端。
+func baseName(p string) string {
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}

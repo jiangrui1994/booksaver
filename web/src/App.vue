@@ -30,6 +30,7 @@ function logout() {
         <nav class="nav-links">
           <RouterLink to="/">找书</RouterLink>
           <RouterLink to="/shelf">书架</RouterLink>
+          <RouterLink to="/tasks">任务</RouterLink>
           <RouterLink v-if="isAdmin" to="/sources">来源</RouterLink>
           <a class="disabled" title="M3 上线">网盘</a>
         </nav>
