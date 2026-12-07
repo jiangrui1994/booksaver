@@ -38,8 +38,8 @@ var (
 	// 不换行空格等一切 Unicode 分隔符——站点标题里这几种混着来。
 	chapterNoise = regexp.MustCompile(`[\s\p{Z}]+`)
 	// 只吃前缀「第X章」，绝不能写 .*——那会把后面的标题一起吃掉，bare 全成空串
-	chapterHead  = regexp.MustCompile(`^第[0-9零〇一二三四五六七八九十百千两]+[章节回卷]`)
-	punctOnly    = regexp.MustCompile(`[，。！？、；：""''（）《》【】…—\-.·]+`)
+	chapterHead = regexp.MustCompile(`^第[0-9零〇一二三四五六七八九十百千两]+[章节回卷]`)
+	punctOnly   = regexp.MustCompile(`[，。！？、；：""''（）《》【】…—\-.·]+`)
 )
 
 // chapterKey 把章节标题归一成匹配键：去空白、去标点、去「第X章」前缀后统一小写。

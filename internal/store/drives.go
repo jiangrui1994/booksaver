@@ -12,16 +12,16 @@ import (
 
 // DriveRow 是一条已绑定的网盘账号。
 type DriveRow struct {
-	ID        int64
-	UserID    int64
-	Type      string
-	Nickname  string
-	CookieEnc []byte
-	QuotaUsed int64
+	ID         int64
+	UserID     int64
+	Type       string
+	Nickname   string
+	CookieEnc  []byte
+	QuotaUsed  int64
 	QuotaTotal int64
-	Status    string // ok | expired | unknown
-	CreatedAt time.Time
-	CheckedAt time.Time
+	Status     string // ok | expired | unknown
+	CreatedAt  time.Time
+	CheckedAt  time.Time
 }
 
 func (s *Store) UpsertDrive(ctx context.Context, userID int64, driveType, nickname string, cookieEnc []byte, used, total int64) (int64, error) {

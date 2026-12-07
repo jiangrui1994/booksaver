@@ -21,6 +21,12 @@ type Config struct {
 	// DriveMock 打开后网盘转存走本地假实现：不连夸克、写文件到 data/mockdrive。
 	// 用于跑通链路和演示，生产别开。
 	DriveMock bool
+	// TGBase 是 Telegram 频道预览页的根地址，默认 https://t.me。
+	// 测试可以指向本地假站；镜像站也可以换。
+	TGBase string
+	// TGProxy 是抓 t.me 用的 HTTP 代理（如 http://127.0.0.1:7890）。
+	// 墙内直连必然超时，这不是可选项，是地域前提。
+	TGProxy string
 }
 
 const devSecret = "dev-insecure-secret-change-me-32bytes!"
@@ -36,6 +42,8 @@ func Load() (*Config, error) {
 		LogLevel:      env("BOOKSAVER_LOG_LEVEL", "info"),
 		WebDir:        os.Getenv("BOOKSAVER_WEB_DIR"),
 		DriveMock:     envBool("BOOKSAVER_DRIVE_MOCK", false),
+		TGBase:        env("BOOKSAVER_TG_BASE", "https://t.me"),
+		TGProxy:       os.Getenv("BOOKSAVER_TG_PROXY"),
 	}
 	if c.Secret == "" {
 		c.Secret = devSecret

@@ -77,6 +77,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/shares", s.requireAdmin(s.handleShareList))
 	mux.Handle("DELETE /api/v1/shares/{id}", s.requireAdmin(s.handleShareDelete))
 
+	// Telegram 频道抓取：给分享库自动进料。同步是同步执行的（最多翻 5 页），
+	// 失败要立刻告诉用户是网络不通还是频道不对。
+	mux.Handle("GET /api/v1/tg/channels", s.requireAdmin(s.handleTGChannelList))
+	mux.Handle("POST /api/v1/tg/channels", s.requireAdmin(s.handleTGChannelAdd))
+	mux.Handle("DELETE /api/v1/tg/channels/{id}", s.requireAdmin(s.handleTGChannelDelete))
+	mux.Handle("POST /api/v1/tg/channels/{id}/sync", s.requireAdmin(s.handleTGSync))
+	mux.Handle("POST /api/v1/tg/sync", s.requireAdmin(s.handleTGSyncAll))
+
 	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。
 	mux.Handle("POST /api/v1/sources/import", s.requireAdmin(s.handleSourceImport))
 	mux.Handle("GET /api/v1/sources", s.requireAdmin(s.handleSourceList))

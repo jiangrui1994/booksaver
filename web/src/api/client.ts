@@ -605,3 +605,50 @@ export function sourceToggle(id: number, enabled: boolean) {
 export function sourceDelete(id: number) {
   return request<void>(`/api/v1/sources/${id}`, { method: 'DELETE' })
 }
+
+/** ---------- Telegram 频道抓取 ---------- */
+
+export interface TGChannel {
+  id: number
+  channel: string
+  note: string
+  enabled: boolean
+  lastPostId: number
+  lastSyncAt?: number
+  lastStatus: string
+  lastFound: number
+}
+
+export interface TGSyncReport {
+  channel: string
+  title: string
+  pages: number
+  posts: number
+  found: number
+  imported: number
+  maxPostId: number
+  errors?: string[]
+}
+
+export function listTGChannels() {
+  return request<{ items: TGChannel[]; base: string; proxyConfigured: boolean }>('/api/v1/tg/channels')
+}
+
+export function addTGChannel(body: { channel: string; note?: string }) {
+  return request<TGChannel>('/api/v1/tg/channels', { method: 'POST', body: JSON.stringify(body) })
+}
+
+export function deleteTGChannel(id: number) {
+  return request<void>(`/api/v1/tg/channels/${id}`, { method: 'DELETE' })
+}
+
+/** 同步一个频道。最多翻 5 页，超时由服务端 60s 兜底 */
+export function syncTGChannel(id: number, pages = 2) {
+  return request<TGSyncReport>(`/api/v1/tg/channels/${id}/sync?pages=${pages}`, { method: 'POST' })
+}
+
+export function syncAllTGChannels(pages = 1) {
+  return request<{ items: TGSyncReport[]; imported: number }>(`/api/v1/tg/sync?pages=${pages}`, {
+    method: 'POST'
+  })
+}

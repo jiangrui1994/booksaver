@@ -1,7 +1,18 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import AppButton from '../components/AppButton.vue'
-import { deleteShare, importShares, listShares, type ShareRow } from '../api/client'
+import {
+  addTGChannel,
+  deleteShare,
+  deleteTGChannel,
+  importShares,
+  listShares,
+  listTGChannels,
+  syncAllTGChannels,
+  syncTGChannel,
+  type ShareRow,
+  type TGChannel
+} from '../api/client'
 
 const text = ref('')
 const importing = ref(false)
@@ -64,7 +75,112 @@ function copy(url: string) {
   notice.value = '链接已复制'
 }
 
-onMounted(load)
+/* ---------- Telegram 频道抓取 ---------- */
+
+const tgItems = ref<TGChannel[]>([])
+const tgChannel = ref('')
+const tgNote = ref('')
+const tgLoading = ref(true)
+// 0 = 空闲；'all' = 全部同步中；数字 = 正在同步的那个频道 id
+const tgBusy = ref<number | 'all'>(0)
+const tgNotice = ref('')
+const tgError = ref('')
+const tgProxy = ref(true)
+// 只有抓的是真 t.me 时，代理才是必需项；把 base 指向镜像/本地假站时不该吓唬人
+const tgBase = ref('')
+const tgNeedsProxy = computed(() => !tgProxy.value && tgBase.value.includes('t.me'))
+
+async function loadTG() {
+  tgLoading.value = true
+  try {
+    const r = await listTGChannels()
+    tgItems.value = r.items || []
+    tgProxy.value = !!r.proxyConfigured
+    tgBase.value = r.base || ''
+  } catch (e: any) {
+    tgError.value = e?.message || '读取频道列表失败'
+  } finally {
+    tgLoading.value = false
+  }
+}
+
+async function addChannel() {
+  if (!tgChannel.value.trim()) {
+    tgError.value = '先填频道名'
+    return
+  }
+  tgError.value = ''
+  tgNotice.value = ''
+  try {
+    const c = await addTGChannel({ channel: tgChannel.value.trim(), note: tgNote.value.trim() })
+    tgChannel.value = ''
+    tgNote.value = ''
+    tgNotice.value = `已登记 @${c.channel}`
+    await loadTG()
+  } catch (e: any) {
+    tgError.value = e?.message || '登记失败'
+  }
+}
+
+function report(r: { channel: string; pages: number; posts: number; found: number; imported: number }) {
+  return `@${r.channel}：${r.pages} 页 / ${r.posts} 帖，发现 ${r.found} 条，入库 ${r.imported} 条`
+}
+
+async function syncOne(c: TGChannel) {
+  tgBusy.value = c.id
+  tgError.value = ''
+  tgNotice.value = ''
+  try {
+    const r = await syncTGChannel(c.id)
+    tgNotice.value = report(r)
+    await Promise.all([loadTG(), load()])
+  } catch (e: any) {
+    tgError.value = `@${c.channel} 同步失败：${e?.message || '未知错误'}`
+    await loadTG()
+  } finally {
+    tgBusy.value = 0
+  }
+}
+
+async function syncAll() {
+  tgBusy.value = 'all'
+  tgError.value = ''
+  tgNotice.value = ''
+  try {
+    const r = await syncAllTGChannels()
+    const bad = (r.items || []).filter((x) => x.errors?.length)
+    tgNotice.value = `全部同步完成，共入库 ${r.imported} 条${bad.length ? `，${bad.length} 个频道有问题` : ''}`
+    if (bad.length) tgError.value = bad.map((x) => `@${x.channel}：${x.errors?.[0]}`).join('；')
+    await Promise.all([loadTG(), load()])
+  } catch (e: any) {
+    tgError.value = e?.message || '同步失败'
+  } finally {
+    tgBusy.value = 0
+  }
+}
+
+async function removeChannel(c: TGChannel) {
+  if (!window.confirm(`不再抓 @${c.channel}？（已入库的分享不会被删除）`)) return
+  try {
+    await deleteTGChannel(c.id)
+    tgNotice.value = `已移除 @${c.channel}`
+    await loadTG()
+  } catch (e: any) {
+    tgError.value = e?.message || '移除失败'
+  }
+}
+
+function fmtTime(ts?: number) {
+  if (!ts) return ''
+  const d = new Date(ts * 1000)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+onMounted(() => {
+  void load()
+  void loadTG()
+})
 </script>
 
 <template>
@@ -81,6 +197,70 @@ onMounted(load)
 
   <p v-if="notice" class="notice">{{ notice }}</p>
   <p v-if="error" class="error">{{ error }}</p>
+
+  <section class="card tg">
+    <div class="tg-head">
+      <div>
+        <h2 class="col-h">Telegram 频道 <span class="sub">自动进料</span></h2>
+        <p class="hint tight">
+          只抓公开频道的网页预览（<code>t.me/s/频道名</code>），不存任何凭据；私密群和邀请链接抓不到，
+          那种只能在左边手工导入。抓到的链接直接进分享库，搜书时就能看到。
+        </p>
+      </div>
+      <div class="tg-acts">
+        <AppButton size="sm" :disabled="tgBusy !== 0 || !tgItems.length" @click="syncAll">
+          {{ tgBusy === 'all' ? '同步中…' : '全部同步' }}
+        </AppButton>
+        <AppButton size="sm" :disabled="tgLoading" @click="loadTG">刷新</AppButton>
+      </div>
+    </div>
+
+    <p v-if="tgNeedsProxy" class="warn-line">
+      没配代理：本机访问不了 t.me 的话同步会全部超时。设
+      <code>BOOKSAVER_TG_PROXY=http://127.0.0.1:7890</code> 后重启生效。
+    </p>
+
+    <div class="tg-add">
+      <input
+        v-model="tgChannel"
+        placeholder="频道名：bookworm 或 https://t.me/s/bookworm"
+        @keyup.enter="addChannel"
+      />
+      <input v-model="tgNote" class="note" placeholder="备注（可选）" @keyup.enter="addChannel" />
+      <AppButton variant="primary" size="sm" :disabled="tgBusy !== 0" @click="addChannel">登记</AppButton>
+    </div>
+
+    <p v-if="tgNotice" class="notice">{{ tgNotice }}</p>
+    <p v-if="tgError" class="error">{{ tgError }}</p>
+
+    <p v-if="tgLoading" class="empty">读取中…</p>
+    <p v-else-if="!tgItems.length" class="empty">
+      还没登记频道。加一个、点「同步」，它就会把最近的分享链接灌进分享库。
+    </p>
+    <ul v-else class="rows tg-rows">
+      <li v-for="c in tgItems" :key="c.id">
+        <div class="r-main">
+          <p class="r-title">
+            @{{ c.channel }}
+            <span v-if="c.note" class="r-note">{{ c.note }}</span>
+          </p>
+          <p class="r-sub">
+            <span>{{ c.lastSyncAt ? '上次 ' + fmtTime(c.lastSyncAt) : '还没同步过' }}</span>
+            <span v-if="c.lastFound">· 发现 {{ c.lastFound }} 条</span>
+            <span v-if="c.lastStatus" class="st" :class="{ bad: c.lastStatus.startsWith('error') }">
+              {{ c.lastStatus }}
+            </span>
+          </p>
+        </div>
+        <div class="r-acts">
+          <button class="link" type="button" :disabled="tgBusy !== 0" @click="syncOne(c)">
+            {{ tgBusy === c.id ? '同步中…' : '同步' }}
+          </button>
+          <button class="link danger" type="button" @click="removeChannel(c)">删除</button>
+        </div>
+      </li>
+    </ul>
+  </section>
 
   <div class="grid">
     <section class="card">
@@ -123,7 +303,7 @@ onMounted(load)
 
       <div v-if="loading" class="sk" />
       <p v-else-if="!rows.length" class="empty">
-        还没有分享。左边贴几条，或者等后面的 Telegram 抓取器往这张表里灌。
+        还没有分享。左边贴几条，或者在上面抓一个 Telegram 频道。
       </p>
       <ul v-else class="rows">
         <li v-for="r in rows" :key="r.id">
@@ -299,6 +479,109 @@ textarea:focus {
   text-align: center;
   color: var(--ink-3);
   font-size: var(--fz-body-s);
+}
+
+/* Telegram 频道卡片：整行宽，放在导入/列表上方，因为它是「数据从哪来」的入口 */
+.tg {
+  margin-bottom: var(--sp-4);
+}
+
+.tg-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-3);
+}
+
+.tg-acts {
+  display: flex;
+  gap: var(--sp-2);
+  flex: 0 0 auto;
+}
+
+.sub {
+  margin-left: var(--sp-2);
+  font-family: inherit;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 6px;
+  vertical-align: middle;
+}
+
+.hint.tight {
+  margin-bottom: 0;
+}
+
+.warn-line {
+  margin: 0 0 var(--sp-3);
+  padding: 8px 10px;
+  font-size: var(--fz-caption);
+  line-height: 1.7;
+  color: var(--warn);
+  background: var(--surface-2);
+  border-left: 2px solid var(--warn);
+  border-radius: 0 var(--r-6) var(--r-6) 0;
+}
+
+.warn-line code {
+  background: var(--surface);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.tg-add {
+  display: grid;
+  grid-template-columns: 1.6fr 0.8fr auto;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+
+.tg-add input {
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: var(--fz-body-s);
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+}
+
+.tg-add input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.tg-rows li {
+  padding: var(--sp-2) 0;
+}
+
+.r-note {
+  margin-left: var(--sp-2);
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.st {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  max-width: 46ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st.bad {
+  color: var(--warn);
+}
+
+@media (max-width: 720px) {
+  .tg-add {
+    grid-template-columns: 1fr;
+  }
 }
 
 .rows {

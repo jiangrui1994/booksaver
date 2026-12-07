@@ -22,14 +22,14 @@ import (
 )
 
 type driveView struct {
-	ID        int64  `json:"id"`
-	Type      string `json:"type"`
-	Nickname  string `json:"nickname"`
-	QuotaUsed int64  `json:"quotaUsed"`
-	QuotaTotal int64 `json:"quotaTotal"`
-	Status    string `json:"status"`
-	CreatedAt int64  `json:"createdAt,omitempty"`
-	CheckedAt int64  `json:"checkedAt,omitempty"`
+	ID         int64  `json:"id"`
+	Type       string `json:"type"`
+	Nickname   string `json:"nickname"`
+	QuotaUsed  int64  `json:"quotaUsed"`
+	QuotaTotal int64  `json:"quotaTotal"`
+	Status     string `json:"status"`
+	CreatedAt  int64  `json:"createdAt,omitempty"`
+	CheckedAt  int64  `json:"checkedAt,omitempty"`
 }
 
 func viewOf(d store.DriveRow) driveView {

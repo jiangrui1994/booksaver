@@ -2,19 +2,21 @@ package api
 
 // 网盘分享库的导入接口。
 //
-// 为什么不直接去爬频道：Telegram 抓取需要 api_id/api_hash 和登录态，脏活应该
-// 单独跑（后续做成 tg 抓取器把结果灌进同一张表）。这里只负责「把已经拿到的
-// 链接变成可搜索的索引」，格式宽松一点：贴 JSON 数组也行，贴「标题 | 链接 | 码」
-// 这种从频道里复制出来的行也行。
+// 自动进料有两条路：Telegram 频道抓取（internal/tgsrc，入口在 tg.go），以及这里
+// ——手工把已经拿到的链接贴进来。两条路最后都落到同一张 share_links 表，所以
+// 「搜索时和书源并联」那套逻辑不用关心数据从哪来。
+//
+// 解析规则统一收在 internal/sharelink：导入和抓取共用一套，避免两边对
+// 「提取码怎么写」「书名怎么洗」理解不一致。
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/booksaver/booksaver/internal/sharelink"
 	"github.com/booksaver/booksaver/internal/store"
 )
 
@@ -37,8 +39,6 @@ type shareSkip struct {
 	Reason string `json:"reason"`
 	Raw    string `json:"raw"`
 }
-
-var quarkURLRe = regexp.MustCompile(`https?://pan\.quark\.cn/s/[A-Za-z0-9]+`)
 
 // parseShareText 把各种贴法都啃下来，并且逐条给出「为什么没收」。
 func parseShareText(text string) ([]store.ShareLink, []shareSkip) {
@@ -69,7 +69,7 @@ func parseShareText(text string) ([]store.ShareLink, []shareSkip) {
 			u := firstNonEmpty(r.URL, r.ShareURL)
 			title := firstNonEmpty(r.Title, r.Name)
 			if title == "" {
-				title = titleFromShareURL(u)
+				title = sharelink.TitleFromURL(u)
 			}
 			sl, reason := makeShareLink(title, r.Author, u, firstNonEmpty(r.Passcode, r.Code), r.Size, r.Note)
 			if reason != "" {
@@ -89,67 +89,24 @@ func parseShareText(text string) ([]store.ShareLink, []shareSkip) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		link := quarkURLRe.FindString(line)
+		link := sharelink.QuarkURLRe.FindString(line)
 		if link == "" {
-			skips = append(skips, shareSkip{Line: i + 1, Reason: "这行里没有夸克分享链接", Raw: trimForErr(line)})
+			skips = append(skips, shareSkip{Line: i + 1, Reason: "这行里没有夸克分享链接", Raw: sharelink.Trim(line)})
 			continue
 		}
 		rest := strings.TrimSpace(strings.Replace(line, link, " ", 1))
-		title, passcode := splitTitleCode(rest)
+		title, passcode := sharelink.SplitTitleCode(rest)
 		if title == "" {
-			title = titleFromShareURL(link)
+			title = sharelink.TitleFromURL(link)
 		}
 		sl, reason := makeShareLink(title, "", link, passcode, "", "")
 		if reason != "" {
-			skips = append(skips, shareSkip{Line: i + 1, Reason: reason, Raw: trimForErr(line)})
+			skips = append(skips, shareSkip{Line: i + 1, Reason: reason, Raw: sharelink.Trim(line)})
 			continue
 		}
 		out = append(out, sl)
 	}
 	return out, skips
-}
-
-// splitTitleCode 从「书名 提取码 abcd」「书名 | abcd」这类残留里拆出标题和提取码。
-func splitTitleCode(s string) (string, string) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", ""
-	}
-	// 先按分隔符切
-	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '|' || r == '\t' || r == '，' || r == ',' })
-	clean := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			clean = append(clean, p)
-		}
-	}
-	code := ""
-	if n := len(clean); n > 1 {
-		last := clean[n-1]
-		if isPasscode(last) {
-			code = last
-			clean = clean[:n-1]
-		}
-	}
-	// 「提取码 abcd」写在一起的情况
-	title := strings.Join(clean, " ")
-	if m := regexp.MustCompile(`(?:提取码|密码|提取碼)\s*[:：]?\s*([A-Za-z0-9]{4,8})`).FindStringSubmatch(title); m != nil {
-		code = m[1]
-		title = strings.TrimSpace(strings.Replace(title, m[0], "", 1))
-	}
-	return strings.TrimSpace(title), code
-}
-
-func isPasscode(s string) bool {
-	if len(s) < 4 || len(s) > 8 {
-		return false
-	}
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
-			return false
-		}
-	}
-	return true
 }
 
 func makeShareLink(title, author, rawURL, passcode, sizeText, note string) (store.ShareLink, string) {
@@ -179,33 +136,14 @@ func makeShareLink(title, author, rawURL, passcode, sizeText, note string) (stor
 		title = "未命名分享"
 	}
 	return store.ShareLink{
-		Title:     trimForErr(title),
-		Author:    trimForErr(author),
+		Title:     sharelink.Trim(title),
+		Author:    sharelink.Trim(author),
 		URL:       u,
 		Passcode:  strings.TrimSpace(passcode),
 		DriveType: drive,
-		SizeText:  trimForErr(sizeText),
-		Note:      trimForErr(note),
+		SizeText:  sharelink.Trim(sizeText),
+		Note:      sharelink.Trim(note),
 	}, ""
-}
-
-func titleFromShareURL(u string) string {
-	if m := quarkURLRe.FindStringSubmatch(u); m != nil {
-		id := strings.TrimPrefix(m[0], "https://pan.quark.cn/s/")
-		id = strings.TrimPrefix(id, "http://pan.quark.cn/s/")
-		if id != "" {
-			return "分享 " + id
-		}
-	}
-	return "未命名分享"
-}
-
-func trimForErr(s string) string {
-	s = strings.TrimSpace(s)
-	if len([]rune(s)) > 120 {
-		return string([]rune(s)[:120]) + "…"
-	}
-	return s
 }
 
 func (s *Server) handleShareImport(w http.ResponseWriter, r *http.Request) {

@@ -16,18 +16,18 @@ import (
 )
 
 type jobItem struct {
-	JobID      int64  `json:"jobId"`
-	Type       string `json:"type"`
-	Status     string `json:"status"`
-	Progress   int    `json:"progress"`
-	Format     string `json:"format"`
-	BookSourceID int64 `json:"bookSourceId"`
-	Title      string `json:"title"`
-	Chapters   int    `json:"chapters"`
-	Written    int    `json:"written"`
-	Failed     int    `json:"failed"`
-	Stitched   int    `json:"stitched"`
-	Remaining  int    `json:"remaining"`
+	JobID        int64    `json:"jobId"`
+	Type         string   `json:"type"`
+	Status       string   `json:"status"`
+	Progress     int      `json:"progress"`
+	Format       string   `json:"format"`
+	BookSourceID int64    `json:"bookSourceId"`
+	Title        string   `json:"title"`
+	Chapters     int      `json:"chapters"`
+	Written      int      `json:"written"`
+	Failed       int      `json:"failed"`
+	Stitched     int      `json:"stitched"`
+	Remaining    int      `json:"remaining"`
 	FailedTitles []string `json:"failedTitles,omitempty"`
 	// 转存任务用这几个字段
 	Files      int      `json:"files,omitempty"`
@@ -35,13 +35,13 @@ type jobItem struct {
 	ToDir      string   `json:"toDir,omitempty"`
 	DriveType  string   `json:"driveType,omitempty"`
 	ShareTitle string   `json:"shareTitle,omitempty"`
-	FileName   string `json:"fileName,omitempty"`
-	FileSize   int64  `json:"fileSize,omitempty"`
-	Download   string `json:"downloadUrl,omitempty"`
-	Error      string `json:"error,omitempty"`
-	CreatedAt  int64  `json:"createdAt"`
-	FinishedAt int64  `json:"finishedAt,omitempty"`
-	ElapsedMS  int64  `json:"elapsedMs,omitempty"`
+	FileName   string   `json:"fileName,omitempty"`
+	FileSize   int64    `json:"fileSize,omitempty"`
+	Download   string   `json:"downloadUrl,omitempty"`
+	Error      string   `json:"error,omitempty"`
+	CreatedAt  int64    `json:"createdAt"`
+	FinishedAt int64    `json:"finishedAt,omitempty"`
+	ElapsedMS  int64    `json:"elapsedMs,omitempty"`
 }
 
 func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {

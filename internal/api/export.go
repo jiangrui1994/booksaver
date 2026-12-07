@@ -85,23 +85,23 @@ func (s *Server) handleExportCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 type exportStatus struct {
-	JobID     int64  `json:"jobId"`
-	Status    string `json:"status"`
-	Progress  int    `json:"progress"`
-	Format    string `json:"format"`
-	Title     string `json:"title,omitempty"`
-	Chapters  int    `json:"chapters,omitempty"`
-	Written   int    `json:"written,omitempty"`
-	Failed    int    `json:"failed,omitempty"`
-	Stitched  int    `json:"stitched,omitempty"`
-	Remaining int    `json:"remaining,omitempty"`
-	MixSources []string `json:"mixSources,omitempty"`
+	JobID        int64    `json:"jobId"`
+	Status       string   `json:"status"`
+	Progress     int      `json:"progress"`
+	Format       string   `json:"format"`
+	Title        string   `json:"title,omitempty"`
+	Chapters     int      `json:"chapters,omitempty"`
+	Written      int      `json:"written,omitempty"`
+	Failed       int      `json:"failed,omitempty"`
+	Stitched     int      `json:"stitched,omitempty"`
+	Remaining    int      `json:"remaining,omitempty"`
+	MixSources   []string `json:"mixSources,omitempty"`
 	FailedTitles []string `json:"failedTitles,omitempty"`
-	FileName  string `json:"fileName,omitempty"`
-	FileSize  int64  `json:"fileSize,omitempty"`
-	Error     string `json:"error,omitempty"`
-	ElapsedMS int64  `json:"elapsedMs,omitempty"`
-	Download  string `json:"downloadUrl,omitempty"`
+	FileName     string   `json:"fileName,omitempty"`
+	FileSize     int64    `json:"fileSize,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	ElapsedMS    int64    `json:"elapsedMs,omitempty"`
+	Download     string   `json:"downloadUrl,omitempty"`
 }
 
 func (s *Server) handleExportGet(w http.ResponseWriter, r *http.Request) {
@@ -134,12 +134,12 @@ func (s *Server) handleExportGet(w http.ResponseWriter, r *http.Request) {
 	}
 	if job.Result != "" {
 		var stat struct {
-			Chapters  int      `json:"chapters"`
-			Failed    int      `json:"failed"`
-			Written   int      `json:"written"`
-			Stitched  int      `json:"stitched"`
-			Remaining int      `json:"remaining"`
-			Sources   []string `json:"sources"`
+			Chapters     int      `json:"chapters"`
+			Failed       int      `json:"failed"`
+			Written      int      `json:"written"`
+			Stitched     int      `json:"stitched"`
+			Remaining    int      `json:"remaining"`
+			Sources      []string `json:"sources"`
 			FailedTitles []string `json:"failedTitles"`
 		}
 		if json.Unmarshal([]byte(job.Result), &stat) == nil {
