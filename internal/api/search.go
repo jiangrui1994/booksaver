@@ -110,7 +110,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	// 网盘分享库是本地索引，没有网络开销：先查出来，结果可以立刻推给用户。
 	var shares []store.ShareLink
 	if mode == "all" || mode == "share" || mode == "tg" {
-		shares, _ = s.st.SearchShares(r.Context(), q, 20)
+		shares, _ = s.st.SearchShares(r.Context(), q, 20, 0)
 		if mode == "tg" {
 			kept := shares[:0]
 			for _, sl := range shares {

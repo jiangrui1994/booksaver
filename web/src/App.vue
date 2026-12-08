@@ -41,6 +41,7 @@ function logout() {
           <RouterLink to="/drives">网盘</RouterLink>
           <RouterLink v-if="isAdmin" to="/shares">分享库</RouterLink>
           <RouterLink v-if="isAdmin" to="/sources">来源</RouterLink>
+          <RouterLink v-if="isAdmin" to="/settings">设置</RouterLink>
         </nav>
 
         <div class="nav-right">

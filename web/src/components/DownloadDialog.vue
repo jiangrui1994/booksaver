@@ -18,7 +18,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <header class="head">
       <div>
         <h3>下载<template v-if="title">《{{ title }}》</template></h3>
-        <p class="sub">选一个格式，抓完章节就能在任务中心下载。</p>
+        <p class="sub">选一个格式，站内抓完章节后直接落到你电脑的下载目录。</p>
       </div>
       <button class="x" type="button" @click="emit('close')">✕</button>
     </header>
@@ -43,7 +43,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </button>
 
       <p class="tip">
-        选完就开始导出：章节抓完会自动把文件下载到你电脑的下载目录，不用再去任务中心点一次。大书要等几分钟，期间别关页面。
+        选完立刻开始抓章节，抓完自动下载到浏览器默认的下载目录（一般在「下载 / Downloads」）。大书要等几分钟，期间别关页面；任务中心里也能看到进度和再下载一次。
       </p>
     </div>
   </section>

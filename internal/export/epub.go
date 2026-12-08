@@ -61,20 +61,39 @@ func EPUB(w io.Writer, b Book, chapters []Chapter) error {
     <dc:creator>%s</dc:creator>
     <dc:description>%s</dc:description>
     <dc:source>booksaver</dc:source>
+    <meta name="cover" content="cover"/>
     <meta property="dcterms:modified">%s</meta>
   </metadata>
   <manifest>
+    <item id="cover" href="cover.svg" media-type="image/svg+xml" properties="cover-image"/>
+    <item id="coverpage" href="cover.xhtml" media-type="application/xhtml+xml"/>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
     <item id="css" href="style.css" media-type="text/css"/>
 %s  </manifest>
   <spine toc="ncx">
+    <itemref idref="coverpage"/>
 %s  </spine>
 </package>
 `, id, html.EscapeString(b.Title), html.EscapeString(b.Author), html.EscapeString(strings.TrimSpace(b.Intro)),
 		time.Now().UTC().Format("2006-01-02T15:04:05Z"), indent(manifest.String(), 4), spine.String())
 
 	if err := writeFile(zw, "OEBPS/content.opf", opf); err != nil {
+		return err
+	}
+
+	// 3.5 封面：书源里给的封面图经常是防盗链或超时的死链，直接嵌进 zip 会让整本书
+	// 打不开。所以自己画一张 SVG——书名 + 作者，米色纸底，任何阅读器都认。
+	if err := writeFile(zw, "OEBPS/cover.svg", coverSVG(b.Title, b.Author)); err != nil {
+		return err
+	}
+	if err := writeFile(zw, "OEBPS/cover.xhtml", `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN" lang="zh-CN">
+<head><meta charset="utf-8"/><title>封面</title></head>
+<body class="cover"><img src="cover.svg" alt="封面"/></body>
+</html>
+`); err != nil {
 		return err
 	}
 
@@ -133,6 +152,56 @@ func EPUB(w io.Writer, b Book, chapters []Chapter) error {
 		}
 	}
 	return nil
+}
+
+// coverSVG 生成一张最简封面：600×800，米色底、细边框、竖排书名 + 作者。
+// 不用 webp/png 是为了零依赖——SVG 就是文本，阅读器全都支持。
+func coverSVG(title, author string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "未命名"
+	}
+	author = strings.TrimSpace(author)
+
+	// 书名按 9 个字一行折，最多 4 行，超出截断加省略号
+	runes := []rune(title)
+	const perLine = 9
+	lines := make([]string, 0, 4)
+	for i := 0; i < len(runes) && len(lines) < 4; i += perLine {
+		end := i + perLine
+		if end > len(runes) {
+			end = len(runes)
+		}
+		lines = append(lines, string(runes[i:end]))
+	}
+	if len(lines) == 4 && len(runes) > 4*perLine {
+		lines[3] = string(runes[3*perLine:3*perLine+perLine-1]) + "…"
+	}
+	fontSize := 54
+	if len(runes) <= perLine*2 {
+		fontSize = 62
+	}
+	startY := 300 - (len(lines)-1)*fontSize/2
+
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800" viewBox="0 0 600 800">
+  <rect x="0" y="0" width="600" height="800" fill="#f4efe4"/>
+  <rect x="24" y="24" width="552" height="752" fill="none" stroke="#c9bfa6" stroke-width="2"/>
+  <rect x="40" y="620" width="60" height="4" fill="#a89c7e"/>
+`)
+	for i, ln := range lines {
+		fmt.Fprintf(&b, `  <text x="300" y="%d" text-anchor="middle" font-family="serif" font-size="%d" fill="#3b352a">%s</text>
+`, startY+i*fontSize, fontSize, html.EscapeString(ln))
+	}
+	if author != "" {
+		fmt.Fprintf(&b, `  <text x="300" y="%d" text-anchor="middle" font-family="serif" font-size="28" fill="#7a705a">%s</text>
+`, startY+len(lines)*fontSize+24, html.EscapeString(author))
+	}
+	b.WriteString(`  <text x="300" y="760" text-anchor="middle" font-family="sans-serif" font-size="18" fill="#a89c7e">BookSaver</text>
+</svg>
+`)
+	return b.String()
 }
 
 func writeFile(zw *zip.Writer, name, content string) error {

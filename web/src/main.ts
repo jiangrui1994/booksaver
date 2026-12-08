@@ -15,6 +15,7 @@ const router = createRouter({
     { path: '/tasks', name: 'tasks', component: () => import('./pages/TasksPage.vue') },
     { path: '/drives', name: 'drives', component: () => import('./pages/DrivesPage.vue') },
     { path: '/shares', name: 'shares', component: () => import('./pages/SharesPage.vue') },
+    { path: '/settings', name: 'settings', component: () => import('./pages/SettingsPage.vue') },
     { path: '/login', name: 'login', component: () => import('./pages/LoginPage.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]

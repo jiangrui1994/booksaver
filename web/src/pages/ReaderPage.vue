@@ -28,6 +28,8 @@ const errMsg = ref('')
 const chapterErr = ref('')
 // 服务端在某章抓不到后自动后跳时给的提示，比如「第 1 章正文为空，已跳到第 3 章」
 const skipNotice = ref('')
+// 目录是从历史记录兜底来的（源站地址失效），跟章节提示分开显示
+const staleNote = ref('')
 
 const tocOpen = ref(false)
 const filter = ref('')
@@ -111,6 +113,11 @@ async function loadToc() {
     })
     toc.value = data
     shelfBookId.value = data.bookId
+    // 目录是从历史记录兜底来的：源站地址已经打不开，章节还能读，但新章可能抓不到。
+    // 不把这件事说清楚，用户会以为「书还在、只是站点抽风」。
+    staleNote.value = data.stale
+      ? '这本书的源地址已经打不开了（站点改版或换了域名），当前显示的是上次抓好的目录，已缓存的章节仍然能读。'
+      : ''
     let start = 1
     // 已经在书架里的书：接着上次那章读
     try {
@@ -125,6 +132,12 @@ async function loadToc() {
   } finally {
     loadingToc.value = false
   }
+}
+
+// 打不开时别让用户回首页重新打一遍书名：带上书名直接跳搜索页自动搜。
+function searchElsewhere() {
+  const q = (titleHint || toc.value?.title || '').trim()
+  router.push({ name: 'search', query: q ? { q } : {} })
 }
 
 async function openChapter(idx: number) {
@@ -297,8 +310,13 @@ function back() {
           <div v-else-if="errMsg" class="state">
             <h2>这本没打开</h2>
             <p>{{ errMsg }}</p>
-            <p class="state-tip">书源站点可能改了版式或暂时不可达，回搜索结果换一个来源试试。</p>
-            <button class="cta" type="button" @click="router.push('/')">回到搜索</button>
+            <p class="state-tip">
+              书源站点可能改了版式或暂时不可达。同一个书名往往有好几个来源能读，用书名去搜一下最快。
+            </p>
+            <div class="state-acts">
+              <button class="cta" type="button" @click="searchElsewhere">用《{{ titleHint || '这本书' }}》找其它来源</button>
+              <button class="cta ghost" type="button" @click="router.push('/')">回到搜索</button>
+            </div>
           </div>
 
           <template v-else>
@@ -309,6 +327,11 @@ function back() {
                 <span v-if="chapter?.cached" class="cached">本地缓存</span>
               </p>
             </header>
+
+            <div v-if="staleNote" class="skip-note">
+              <span>{{ staleNote }}</span>
+              <button class="note-x" type="button" @click="staleNote = ''">知道了</button>
+            </div>
 
             <div v-if="skipNotice" class="skip-note">
               <span>{{ skipNotice }}</span>
@@ -633,6 +656,13 @@ function back() {
   background: transparent;
   color: var(--paper-ink);
   border-color: color-mix(in srgb, var(--paper-ink) 22%, transparent);
+}
+
+.state-acts {
+  display: flex;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-top: var(--sp-3);
 }
 
 .cta.sm {

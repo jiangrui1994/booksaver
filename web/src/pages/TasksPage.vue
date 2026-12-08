@@ -74,12 +74,23 @@ async function load(silent = false) {
 }
 
 async function remove(j: JobRow) {
+  if (j.status === 'running' || j.status === 'queued') {
+    error.value = '任务还在跑，先等它结束再删'
+    return
+  }
+  // 删除会把服务器上导出的文件一起删掉，这是不可恢复的，必须问一次。
+  // 已经下载到本地或转存进网盘的文件不受影响。
+  const hasFile = !!(j.fileName || j.format)
+  const ask = hasFile
+    ? `删除任务 #${j.jobId}？服务器上这份「${j.fileName || '导出文件'}」会一并删除（已下载到本地/已转存网盘的不受影响）。`
+    : `删除任务 #${j.jobId}？删除后这条记录不再保留。`
+  if (!window.confirm(ask)) return
   busyId.value = j.jobId
   notice.value = ''
   try {
     await deleteJob(j.jobId)
     items.value = items.value.filter((x) => x.jobId !== j.jobId)
-    notice.value = `已删除任务 #${j.jobId} 及其文件`
+    notice.value = `已删除任务 #${j.jobId}${hasFile ? ' 及其文件' : ''}`
   } catch (e: any) {
     error.value = e?.message || '删除失败'
   } finally {
@@ -125,12 +136,11 @@ async function openUpload(j: JobRow) {
     uploadDrive.value = 0
     return
   }
-  const usable = drives.value.filter((d) => d.status !== 'expired')
-  uploadDrive.value = usable.length ? usable[0].id : 0
-  if (!usable.length) {
-    error.value = drives.value.length
-      ? '网盘账号的 Cookie 已失效，目录列不出来；先去「网盘」页重新绑定再回来。'
-      : '还没有绑定网盘账号。'
+  // 不把 expired 的账号从下拉里藏掉：后端上传前会自愈式复核一次 Cookie，
+  // 多数「过期」只是本机判断过头。藏了账号，用户会以为自己没绑过。
+  uploadDrive.value = drives.value.length ? drives.value[0].id : 0
+  if (!drives.value.length) {
+    error.value = '还没有绑定网盘账号，先去「网盘」页绑一个。'
   }
 }
 
@@ -368,8 +378,8 @@ onBeforeUnmount(() => {
         <label class="fld">
           <span>网盘</span>
           <select v-model.number="uploadDrive">
-            <option v-for="d in drives.filter((x) => x.status !== 'expired')" :key="d.id" :value="d.id">
-              {{ d.nickname ? `${d.nickname}（${d.type}）` : d.type }}
+            <option v-for="d in drives" :key="d.id" :value="d.id">
+              {{ d.nickname ? `${d.nickname}（${d.type}）` : d.type }}{{ d.status === 'expired' ? ' · Cookie 待复核' : '' }}
             </option>
           </select>
         </label>

@@ -117,6 +117,11 @@ const routes = {
   'tasks-missing': '/tasks',
   drives: '/drives',
   shares: '/shares',
+  'shares-edit': '/shares',
+  settings: '/settings',
+  'settings-users': '/settings',
+  shelf: '/shelf',
+  'shelf-search': '/shelf',
   'drives-preview': '/drives',
   'drives-bind': '/drives',
   reader:
@@ -287,6 +292,37 @@ for (const name of shots) {
       expression: "document.querySelector('.grid .col:nth-child(2) .card:last-child')?.scrollIntoView({block:'center'})"
     })
     await sleep(500)
+  }
+  // 分享库：点第一条的「编辑」，把内联编辑表单拍进来
+  if (key === 'shares-edit') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.rows li .link')].find(b => b.textContent.trim() === '编辑')?.click()"
+    })
+    await sleep(800)
+    await send('Runtime.evaluate', {
+      expression: "document.querySelector('.edit')?.closest('li')?.scrollIntoView({ block: 'center' })"
+    })
+    await sleep(600)
+  }
+  // 设置页：切到「账号」tab
+  if (key === 'settings-users') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.tabs button')].find(b => b.textContent.includes('账号'))?.click()"
+    })
+    await sleep(800)
+  }
+  // 书架：搜一个词，把「最近在读/进度/按书名」排序和筛选结果拍进来
+  if (key === 'shelf-search') {
+    await send('Runtime.evaluate', {
+      expression: `(() => {
+        const inp = document.querySelector('.tools .q');
+        if (!inp) return 'no input';
+        inp.value = '三体';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        return 'ok';
+      })()`
+    })
+    await sleep(600)
   }
   // 缓存验证：搜完点导航「书架」，再点「找书」回来 —— 结果应该原地还在（keep-alive）
   if (key === 'search-back') {

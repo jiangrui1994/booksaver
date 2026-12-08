@@ -42,12 +42,21 @@ const message = ref('')
 const messageKind = ref<'ok' | 'warn' | 'err'>('ok')
 const remaining = ref(0)
 
+// 等级名字要让人能判断「这个源能不能用」，L1/L2 这种内部编号没人看得懂
 const tierLabel: Record<string, string> = {
-  l1: 'L1 纯规则',
-  l2_js: 'JS 可跑',
-  needs_js: '需 JS（旧）',
-  incomplete: '缺规则',
+  l1: '纯规则',
+  l2_js: '规则+脚本',
+  needs_js: '依赖动态页',
+  incomplete: '配置不全',
   unknown: '未知'
+}
+
+const tierHint: Record<string, string> = {
+  l1: '只用 CSS 选择器/正则就能抓，最稳',
+  l2_js: '规则之外还要跑一小段 JS，能抓但有失败风险',
+  needs_js: '老式 JS 源，通常要浏览器环境才能工作，多半抓不到',
+  incomplete: '缺少搜索或目录规则，搜不到也读不了',
+  unknown: '还没探测过'
 }
 
 const statusLabel: Record<string, string> = {
@@ -339,10 +348,10 @@ onMounted(async () => {
       />
       <div class="tabs">
         <button :class="{ on: tier === 'all' }" @click="setTier('all')">全部</button>
-        <button :class="{ on: tier === 'l1' }" @click="setTier('l1')">L1 纯规则</button>
-        <button :class="{ on: tier === 'l2_js' }" @click="setTier('l2_js')">JS 可跑</button>
-        <button :class="{ on: tier === 'needs_js' }" @click="setTier('needs_js')">需 JS（旧）</button>
-        <button :class="{ on: tier === 'incomplete' }" @click="setTier('incomplete')">缺规则</button>
+        <button :class="{ on: tier === 'l1' }" @click="setTier('l1')" title="只用规则就能抓，最稳">纯规则</button>
+        <button :class="{ on: tier === 'l2_js' }" @click="setTier('l2_js')" title="规则外还要跑一小段 JS">规则+脚本</button>
+        <button :class="{ on: tier === 'needs_js' }" @click="setTier('needs_js')" title="老式 JS 源，多半抓不到">依赖动态页</button>
+        <button :class="{ on: tier === 'incomplete' }" @click="setTier('incomplete')" title="缺搜索或目录规则">配置不全</button>
       </div>
       <AppButton size="sm" :disabled="probing" @click="probe">
         {{ probing ? '探测中…' : remaining ? `继续探测（剩 ${remaining}）` : '探测站点可达性' }}
@@ -395,7 +404,7 @@ onMounted(async () => {
             <span class="host">{{ row.url.replace(/^https?:\/\//, '').replace(/\/$/, '') }}</span>
           </td>
           <td class="c-tier">
-            <span class="tag" :class="row.tier">{{ tierLabel[row.tier] || row.tier }}</span>
+            <span class="tag" :class="row.tier" :title="tierHint[row.tier] || ''">{{ tierLabel[row.tier] || row.tier }}</span>
           </td>
           <td class="c-rule">
             <button

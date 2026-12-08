@@ -12,6 +12,33 @@ const busyId = ref<number | null>(null)
 
 const reading = computed(() => items.value.filter((b) => b.chapterIdx > 0))
 
+const q = ref('')
+const sortBy = ref<'recent' | 'progress' | 'title'>('recent')
+
+function stamp(b: ShelfItem) {
+  const t = Date.parse(b.lastReadAt || b.addedAt || '')
+  return Number.isNaN(t) ? 0 : t
+}
+
+// 书架一多就找不到书：搜索按书名/作者/来源名匹配，排序默认「最近在读」。
+const visible = computed(() => {
+  const kw = q.value.trim().toLowerCase()
+  const list = kw
+    ? items.value.filter((b) =>
+        [b.title, b.author || '', b.sourceName].some((s) => s.toLowerCase().includes(kw))
+      )
+    : items.value.slice()
+  return list.sort((a, b) => {
+    if (sortBy.value === 'title') return a.title.localeCompare(b.title, 'zh-CN')
+    if (sortBy.value === 'progress') {
+      const pa = a.chapterCount ? a.chapterIdx / a.chapterCount : 0
+      const pb = b.chapterCount ? b.chapterIdx / b.chapterCount : 0
+      return pb - pa
+    }
+    return stamp(b) - stamp(a)
+  })
+})
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -38,6 +65,8 @@ function open(b: ShelfItem) {
 }
 
 async function drop(b: ShelfItem) {
+  // 移出会丢掉这本书记的阅读进度，重新加回来是从头开始，值得问一句
+  if (!window.confirm(`把《${b.title}》移出书架？阅读进度会一起清掉，重新加回来得从第一章读。`)) return
   busyId.value = b.bookId
   try {
     await removeFromShelf(b.bookId)
@@ -83,8 +112,25 @@ onMounted(() => void load())
     <p>搜到书之后点「在线阅读」，在阅读页点「加入书架」，就会出现在这里。</p>
   </section>
 
-  <section v-else class="grid">
-    <article v-for="b in items" :key="b.bookId" class="card">
+  <section v-else class="shelf">
+    <div class="tools">
+      <input v-model="q" class="q" type="search" placeholder="搜书名、作者或来源" />
+      <select v-model="sortBy" class="sort">
+        <option value="recent">最近在读</option>
+        <option value="progress">进度最多</option>
+        <option value="title">按书名</option>
+      </select>
+      <span class="muted small">
+        显示 <span class="num">{{ visible.length }}</span> / {{ items.length }} 本
+      </span>
+    </div>
+
+    <p v-if="!visible.length" class="state empty inner">
+      没有匹配「{{ q }}」的书。
+    </p>
+
+  <div v-else class="grid">
+    <article v-for="b in visible" :key="b.bookId" class="card">
       <div class="cover" @click="open(b)">
         <img
           v-if="b.cover"
@@ -115,6 +161,7 @@ onMounted(() => void load())
         </div>
       </div>
     </article>
+  </div>
   </section>
 </template>
 
@@ -282,5 +329,43 @@ h1 {
 .state p {
   font-size: var(--fz-body-s);
   margin: 0 0 var(--sp-3);
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-4);
+  flex-wrap: wrap;
+}
+
+.q {
+  flex: 1 1 220px;
+  max-width: 320px;
+  height: 34px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--fz-body-s);
+}
+
+.sort {
+  height: 34px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--fz-body-s);
+}
+
+.small {
+  font-size: var(--fz-caption);
+}
+
+.state.inner {
+  padding: var(--sp-8) 0;
 }
 </style>

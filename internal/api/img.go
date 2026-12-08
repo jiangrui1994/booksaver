@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/booksaver/booksaver/internal/auth"
 )
 
 const (
@@ -35,7 +37,30 @@ var imgCache = struct {
 	items map[string]*imgEntry
 }{items: make(map[string]*imgEntry)}
 
+// imgAuthorized 认两种凭证：Authorization 头，或 ?t= 里的 access token。
+func (s *Server) imgAuthorized(r *http.Request) bool {
+	raw := r.Header.Get("Authorization")
+	if strings.HasPrefix(raw, "Bearer ") {
+		if _, err := auth.ParseAccessToken(s.cfg.Secret, strings.TrimSpace(strings.TrimPrefix(raw, "Bearer "))); err == nil {
+			return true
+		}
+	}
+	if t := strings.TrimSpace(r.URL.Query().Get("t")); t != "" {
+		if _, err := auth.ParseAccessToken(s.cfg.Secret, t); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleImageProxy(w http.ResponseWriter, r *http.Request) {
+	// 这个端口本来就只给已登录的人用，但代理功能一旦能被匿名调用，就是一个
+	// 免费的公网图片代理（谁来都能借它刷别的站）。<img> 带不了 Bearer 头，
+	// 所以额外接受 ?t=<access token>。
+	if !s.imgAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	raw := strings.TrimSpace(r.URL.Query().Get("u"))
 	if raw == "" {
 		http.Error(w, "missing u", http.StatusBadRequest)

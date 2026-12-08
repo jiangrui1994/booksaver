@@ -46,7 +46,10 @@ type tocResponse struct {
 	Latest       string       `json:"latestChapter,omitempty"`
 	Chapters     []tocChapter `json:"chapters"`
 	Cached       bool         `json:"cached"`
-	ElapsedMS    int64        `json:"elapsedMs"`
+	// Stale 表示这份目录不是刚抓的，而是「传入的地址已经失效，用历史记录兜底」。
+	// 前端据此提示用户「源站地址可能变了」，而不是把这本书当成打不开。
+	Stale     bool  `json:"stale,omitempty"`
+	ElapsedMS int64 `json:"elapsedMs"`
 }
 
 // handleTOC 取目录：默认先看缓存，命中就直出；否则抓详情页 + 目录页并落库。
@@ -117,15 +120,35 @@ func (s *Server) handleTOC(w http.ResponseWriter, r *http.Request) {
 	detail, err := engine.BookInfo(ctx, &src, bookURL)
 	if err != nil {
 		slog.Debug("取详情失败", "source", name, "url", bookURL, "err", err)
+		// 站点换域名 / 书源改站 / 页面改版都会让老地址失效。书架里存的就是当初的地址，
+		// 这时候不该把书判死刑：能查到历史记录就直接用上次抓好的目录。
+		if resp, ok := s.staleTOC(r.Context(), sourceID, bsParam, bookURL); ok {
+			applyTitleHint(&resp, r)
+			resp.ElapsedMS = time.Since(start).Milliseconds()
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
 		writeErr(w, r, http.StatusBadGateway, "FETCH_FAILED", "打开书籍页失败："+err.Error())
 		return
 	}
 	chapters, err := engine.Toc(ctx, &src, detail.TocURL)
 	if err != nil {
+		if resp, ok := s.staleTOC(r.Context(), sourceID, bsParam, bookURL); ok {
+			applyTitleHint(&resp, r)
+			resp.ElapsedMS = time.Since(start).Milliseconds()
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
 		writeErr(w, r, http.StatusBadGateway, "TOC_FAILED", "读取目录失败："+err.Error())
 		return
 	}
 	if len(chapters) == 0 {
+		if resp, ok := s.staleTOC(r.Context(), sourceID, bsParam, bookURL); ok {
+			applyTitleHint(&resp, r)
+			resp.ElapsedMS = time.Since(start).Milliseconds()
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
 		writeErr(w, r, http.StatusBadGateway, "TOC_EMPTY", "目录是空的，通常是站点改版导致目录规则失配")
 		return
 	}
@@ -272,6 +295,26 @@ func (s *Server) ensureBookRecord(ctx context.Context, sourceID int64, bookURL, 
 		return zero, bookErrOf(http.StatusInternalServerError, "DB_ERROR", "写入目录失败")
 	}
 	return s.st.GetBookSourceRef(ctx, bsID)
+}
+
+// staleTOC 在「传入地址已经抓不到」时兜底：优先用调用方给的 bsid，
+// 否则按 (源, 老地址) 反查历史记录，能查到就把上次抓好的目录直接给出来。
+// 只有目录是真的抓不到时才走这里——站点改版、换域名、书源换了站点都会命中。
+func (s *Server) staleTOC(ctx context.Context, sourceID, bsID int64, bookURL string) (tocResponse, bool) {
+	if bsID <= 0 {
+		id, _, err := s.st.LookupBookSource(ctx, sourceID, bookURL)
+		if err != nil {
+			return tocResponse{}, false
+		}
+		bsID = id
+	}
+	resp, ok := s.loadCachedTOC(ctx, bsID)
+	if !ok || len(resp.Chapters) == 0 {
+		return tocResponse{}, false
+	}
+	resp.Stale = true
+	slog.Info("目录改用历史记录兜底", "bs", bsID, "url", bookURL)
+	return resp, true
 }
 
 func (s *Server) loadCachedTOC(ctx context.Context, bsID int64) (tocResponse, bool) {

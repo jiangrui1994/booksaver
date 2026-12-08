@@ -250,6 +250,67 @@ func (s *Store) UserByID(ctx context.Context, id int64) (*User, error) {
 	return scanUser(row)
 }
 
+// SetPasswordByID 与 SetPassword 同义，只是按 id 走——管理页拿到的是 id。
+func (s *Store) SetPasswordByID(ctx context.Context, id int64, hash string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// UpdateUser 改角色或状态；两项都传 nil 就是什么都不做。
+func (s *Store) UpdateUser(ctx context.Context, id int64, role, status *string) error {
+	if role == nil && status == nil {
+		return nil
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE users SET
+			role = COALESCE(?, role),
+			status = COALESCE(?, status)
+		WHERE id = ?`, role, status, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteUser 删号，同时吊销该账号的 refresh token。不级联删他的书架/任务：
+// 那些是数据不是权限，误删一次就找不回来了。
+func (s *Store) DeleteUser(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
 func (s *Store) TouchLogin(ctx context.Context, id int64) {
 	_, _ = s.db.ExecContext(ctx, `UPDATE users SET last_login_at = ? WHERE id = ?`, time.Now().Unix(), id)
 }

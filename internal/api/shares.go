@@ -185,21 +185,72 @@ func (s *Server) handleShareImport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	rows, err := s.st.ListShares(r.Context(), q, limit)
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	rows, err := s.st.ListShares(r.Context(), q, limit, offset)
 	if err != nil {
 		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取分享库失败")
 		return
 	}
-	total, _ := s.st.CountShares(r.Context())
+	total, _ := s.st.CountSharesByQuery(r.Context(), q)
 	out := make([]map[string]any, 0, len(rows))
 	for _, it := range rows {
 		out = append(out, map[string]any{
 			"id": it.ID, "title": it.Title, "author": it.Author, "url": it.URL,
 			"passcode": it.Passcode, "driveType": it.DriveType, "size": it.SizeText,
-			"note": it.Note, "createdAt": it.CreatedAt.Unix(),
+			"note": it.Note, "origin": it.Origin, "createdAt": it.CreatedAt.Unix(),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": total})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": out, "total": total, "offset": offset, "limit": len(out),
+	})
+}
+
+// handleShareUpdate 让分享库里的条目能改标题/作者/提取码/备注：
+// 抓来的频道消息经常标题是乱的，不能每次都删了重导。
+func (s *Server) handleShareUpdate(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var in struct {
+		Title    *string `json:"title"`
+		Author   *string `json:"author"`
+		Passcode *string `json:"passcode"`
+		Note     *string `json:"note"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")
+		return
+	}
+	// 只传了哪项就改哪项：其余从现值兜底，避免「只改标题」把提取码清空
+	cur, ok, err := s.st.GetShare(r.Context(), id)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取分享库失败")
+		return
+	}
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "这条分享不存在")
+		return
+	}
+	title, author, passcode, note := cur.Title, cur.Author, cur.Passcode, cur.Note
+	if in.Title != nil {
+		title = *in.Title
+	}
+	if in.Author != nil {
+		author = *in.Author
+	}
+	if in.Passcode != nil {
+		passcode = *in.Passcode
+	}
+	if in.Note != nil {
+		note = *in.Note
+	}
+	if strings.TrimSpace(title) == "" {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "标题不能是空的")
+		return
+	}
+	if err := s.st.UpdateShareFields(r.Context(), id, title, author, passcode, note); err != nil {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "这条分享不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
 func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {

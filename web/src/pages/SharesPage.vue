@@ -10,6 +10,7 @@ import {
   listTGChannels,
   syncAllTGChannels,
   syncTGChannel,
+  updateShare,
   type ShareRow,
   type TGChannel
 } from '../api/client'
@@ -23,11 +24,12 @@ const q = ref('')
 const error = ref('')
 const notice = ref('')
 const skipped = ref<{ line: number; reason: string; raw: string }[]>([])
+const PAGE = 50
 
 async function load() {
   loading.value = true
   try {
-    const r = await listShares(q.value.trim())
+    const r = await listShares(q.value.trim(), PAGE, 0)
     rows.value = r.items || []
     total.value = r.total || 0
   } catch (e: any) {
@@ -35,6 +37,99 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+// 「加载更多」按 offset 递增：库大了以后一次拉 50 条就够，翻到底再要下一批
+const moreLoading = ref(false)
+async function loadMore() {
+  moreLoading.value = true
+  try {
+    const r = await listShares(q.value.trim(), PAGE, rows.value.length)
+    rows.value = [...rows.value, ...(r.items || [])]
+    total.value = r.total || total.value
+  } catch (e: any) {
+    error.value = e?.message || '加载更多失败'
+  } finally {
+    moreLoading.value = false
+  }
+}
+
+/* ---------- 编辑 ---------- */
+
+const editId = ref(0)
+const editForm = ref({ title: '', author: '', passcode: '', note: '' })
+const saving = ref(false)
+
+function startEdit(row: ShareRow) {
+  editId.value = row.id
+  editForm.value = {
+    title: row.title,
+    author: row.author || '',
+    passcode: row.passcode || '',
+    note: row.note || ''
+  }
+  error.value = ''
+  notice.value = ''
+}
+
+async function saveEdit(row: ShareRow) {
+  if (!editForm.value.title.trim()) {
+    error.value = '标题不能是空的'
+    return
+  }
+  saving.value = true
+  try {
+    await updateShare(row.id, {
+      title: editForm.value.title.trim(),
+      author: editForm.value.author.trim(),
+      passcode: editForm.value.passcode.trim(),
+      note: editForm.value.note.trim()
+    })
+    notice.value = '已保存'
+    editId.value = 0
+    await load()
+  } catch (e: any) {
+    error.value = e?.message || '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+
+/* ---------- 批量删 ---------- */
+
+const picked = ref<number[]>([])
+const batchBusy = ref(false)
+
+function togglePick(id: number) {
+  picked.value = picked.value.includes(id)
+    ? picked.value.filter((x) => x !== id)
+    : [...picked.value, id]
+}
+
+function toggleAllPick() {
+  const ids = rows.value.map((r) => r.id)
+  picked.value = picked.value.length === ids.length ? [] : ids
+}
+
+async function removePicked() {
+  if (!picked.value.length) return
+  if (!window.confirm(`删掉选中的 ${picked.value.length} 条分享索引？这不是删网盘里的文件，只是把这份索引去掉。`)) return
+  batchBusy.value = true
+  error.value = ''
+  notice.value = ''
+  let ok = 0
+  for (const id of picked.value) {
+    try {
+      await deleteShare(id)
+      ok++
+    } catch {
+      /* 单条失败不打断整批，最后报总数 */
+    }
+  }
+  batchBusy.value = false
+  picked.value = []
+  notice.value = `已删除 ${ok} 条`
+  await load()
 }
 
 async function doImport() {
@@ -192,7 +287,7 @@ onMounted(() => {
         同一本书合成一张卡——左边能读，右边能一键转存到你的网盘。
       </p>
     </div>
-    <AppButton size="sm" :disabled="loading" @click="load">刷新</AppButton>
+    <AppButton size="sm" :disabled="loading" @click="load" title="重新读取分享库列表（不会去抓频道）">重新读取</AppButton>
   </section>
 
   <p v-if="notice" class="notice">{{ notice }}</p>
@@ -211,7 +306,7 @@ onMounted(() => {
         <AppButton size="sm" :disabled="tgBusy !== 0 || !tgItems.length" @click="syncAll">
           {{ tgBusy === 'all' ? '同步中…' : '全部同步' }}
         </AppButton>
-        <AppButton size="sm" :disabled="tgLoading" @click="loadTG">刷新</AppButton>
+        <AppButton size="sm" :disabled="tgLoading" @click="loadTG" title="只重新读取频道列表，不会去抓内容">重新读取</AppButton>
       </div>
     </div>
 
@@ -301,10 +396,29 @@ onMounted(() => {
     </section>
 
     <section class="card">
-      <h2 class="col-h">库里的分享</h2>
+      <div class="col-head">
+        <h2 class="col-h">库里的分享</h2>
+        <span class="muted small">共 {{ total }} 条，已显示 {{ rows.length }} 条</span>
+      </div>
+
       <div class="searchbar">
         <input v-model="q" type="search" placeholder="按书名 / 作者过滤" @keyup.enter="load" />
         <AppButton size="sm" @click="load">查</AppButton>
+      </div>
+
+      <div v-if="rows.length" class="batch">
+        <button class="link" type="button" @click="toggleAllPick">
+          {{ picked.length === rows.length ? '取消全选' : '全选本页' }}
+        </button>
+        <span v-if="picked.length" class="muted small">已选 {{ picked.length }} 条</span>
+        <AppButton
+          v-if="picked.length"
+          size="sm"
+          :disabled="batchBusy"
+          @click="removePicked"
+        >
+          {{ batchBusy ? '删除中…' : `删除选中 ${picked.length} 条` }}
+        </AppButton>
       </div>
 
       <div v-if="loading" class="sk" />
@@ -313,21 +427,52 @@ onMounted(() => {
       </p>
       <ul v-else class="rows">
         <li v-for="r in rows" :key="r.id">
-          <div class="r-main">
-            <p class="r-title">{{ r.title }}</p>
-            <p class="r-sub">
-              <span v-if="r.author">{{ r.author }} ·</span>
-              <span class="tag">{{ r.driveType }}</span>
-              <span v-if="r.passcode" class="num">码 {{ r.passcode }}</span>
-              <span v-if="r.size">{{ r.size }}</span>
-            </p>
-          </div>
-          <div class="r-acts">
-            <button class="link" type="button" @click="copy(r.url)">复制链接</button>
-            <button class="link danger" type="button" @click="remove(r)">删除</button>
-          </div>
+          <input
+            class="pick"
+            type="checkbox"
+            :checked="picked.includes(r.id)"
+            @change="togglePick(r.id)"
+          />
+
+          <template v-if="editId === r.id">
+            <div class="edit-wrap">
+              <div class="edit">
+                <label class="w2">标题<input v-model="editForm.title" type="text" /></label>
+                <label>作者<input v-model="editForm.author" type="text" placeholder="可空" /></label>
+                <label>提取码<input v-model="editForm.passcode" type="text" placeholder="可空" /></label>
+                <label class="w2">备注<input v-model="editForm.note" type="text" placeholder="可空" /></label>
+              </div>
+              <div class="edit-acts">
+                <AppButton size="sm" :disabled="saving" @click="saveEdit(r)">保存</AppButton>
+                <button class="link" type="button" :disabled="saving" @click="editId = 0">取消</button>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="r-main">
+              <p class="r-title">{{ r.title }}</p>
+              <p class="r-sub">
+                <span v-if="r.author">{{ r.author }} ·</span>
+                <span class="tag">{{ r.driveType }}</span>
+                <span v-if="r.passcode" class="num">码 {{ r.passcode }}</span>
+                <span v-if="r.size">{{ r.size }}</span>
+              </p>
+            </div>
+            <div class="r-acts">
+              <button class="link" type="button" @click="copy(r.url)">复制链接</button>
+              <button class="link" type="button" @click="startEdit(r)">编辑</button>
+              <button class="link danger" type="button" @click="remove(r)">删除</button>
+            </div>
+          </template>
         </li>
       </ul>
+
+      <div v-if="rows.length < total" class="more">
+        <AppButton size="sm" :disabled="moreLoading" @click="loadMore">
+          {{ moreLoading ? '加载中…' : `加载更多（还有 ${total - rows.length} 条）` }}
+        </AppButton>
+      </div>
     </section>
   </div>
 </template>
@@ -607,6 +752,86 @@ textarea:focus {
 
 .rows li:last-child {
   border-bottom: 0;
+}
+
+.col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-2);
+}
+
+.small {
+  font-size: var(--fz-caption);
+}
+
+.batch {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0 var(--sp-3);
+  margin-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--line-2);
+}
+
+.pick {
+  margin-top: 3px;
+  accent-color: var(--accent);
+  flex: 0 0 auto;
+}
+
+.edit-wrap {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.edit {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-2) var(--sp-4);
+  min-width: 0;
+}
+
+.edit label {
+  display: block;
+  min-width: 0;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.edit label.w2 {
+  grid-column: 1 / -1;
+}
+
+.edit input {
+  display: block;
+  width: 100%;
+  height: 32px;
+  margin-top: 4px;
+  padding: 0 var(--sp-2);
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--fz-body-s);
+}
+
+.edit-acts {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.more {
+  display: flex;
+  justify-content: center;
+  padding-top: var(--sp-4);
 }
 
 .r-main {

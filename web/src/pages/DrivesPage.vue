@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
+import DirPicker from '../components/DirPicker.vue'
+import { cleanPath } from '../utils/drivePath'
 import {
   bindDrive,
   checkDrive,
@@ -29,10 +31,11 @@ const bindError = ref('')
 const bindNotice = ref('')
 const bindMsgEl = ref<HTMLElement | null>(null)
 
-const driveId = ref<number | null>(null)
+// 「用这个」要记住：刷新一次就跳回第一个账号，用户会以为自己的选择没生效
+const driveId = ref<number | null>(Number(localStorage.getItem('bs.driveId') || 0) || null)
 const shareUrl = ref('')
 const passcode = ref('')
-const toDir = ref('BookSaver')
+const toDir = ref('')
 const transferring = ref(false)
 const job = ref<TransferJob | null>(null)
 const preview = ref<{ title: string; total: number; items: ShareItem[] } | null>(null)
@@ -54,7 +57,10 @@ async function load() {
     const r = await listDrives()
     drives.value = r.items || []
     mock.value = !!r.mock
-    if (!driveId.value && drives.value.length) driveId.value = drives.value[0].id
+    // 上次用的账号可能已经解绑：只有它还在列表里才沿用
+    if (!driveId.value || !drives.value.some((d) => d.id === driveId.value)) {
+      driveId.value = drives.value.length ? drives.value[0].id : null
+    }
     error.value = ''
   } catch (e: any) {
     error.value = e?.message || '读取网盘账号失败'
@@ -186,7 +192,7 @@ async function transfer() {
       driveId: d.id,
       shareUrl: shareUrl.value.trim(),
       passcode: passcode.value.trim(),
-      toDir: toDir.value.trim() || 'BookSaver',
+      toDir: cleanPath(toDir.value),
       fids: preview.value ? picked.value : []
     })
     job.value = { jobId: r.jobId, status: 'queued', progress: 0 }
@@ -227,6 +233,7 @@ function ago(ts?: number) {
   return `${Math.floor(diff / 86400)} 天前`
 }
 
+watch(driveId, (v) => localStorage.setItem('bs.driveId', v ? String(v) : ''))
 onMounted(() => void load())
 onBeforeUnmount(stopPolling)
 </script>
@@ -297,19 +304,19 @@ onBeforeUnmount(stopPolling)
           <input v-model="shareUrl" type="text" placeholder="https://pan.quark.cn/s/xxxxxxxx" />
         </label>
 
-        <div class="row2">
-          <label class="field">
-            <span class="lbl">提取码（没有就留空）</span>
-            <input v-model="passcode" type="text" placeholder="4 位提取码" maxlength="8" />
-          </label>
-          <label class="field">
-            <span class="lbl">存到哪个目录</span>
-            <input v-model="toDir" type="text" placeholder="BookSaver" />
-          </label>
+        <label class="field">
+          <span class="lbl">提取码（没有就留空）</span>
+          <input v-model="passcode" type="text" placeholder="4 位提取码" maxlength="8" />
+        </label>
+
+        <!-- 目录不能是一个写死 BookSaver 的裸输入框：用户得能看见网盘里真实有什么，再点着选 -->
+        <div class="field">
+          <span class="lbl">存到哪个目录</span>
+          <DirPicker v-model="toDir" :drive-id="current?.id" />
         </div>
 
         <p class="hint">
-          目录不存在会自动建。当前使用：<b>{{ current?.nickname || '未选择' }}</b>
+          当前使用：<b>{{ current?.nickname || '未选择' }}</b>
           <template v-if="!usable.length">（先绑定一个可用的账号）</template>
         </p>
 

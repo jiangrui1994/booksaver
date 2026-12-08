@@ -1,11 +1,20 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 
 type State = 'ok' | 'degraded' | 'down' | 'unknown'
 
 const state = ref<State>('unknown')
 const latency = ref(0)
 let timer: number | undefined
+
+// 这个灯只说明「本机服务还在应答」，不代表书源可抓：源站全挂了它照样是绿的。
+// 所以提示文案必须说清边界，不能让人拿它当「一切正常」的依据。
+const tip = computed(() => {
+  const base = '只代表本机服务的响应，和书源、网盘站点能不能连没关系'
+  if (state.value === 'down') return `服务连不上（${base}）`
+  if (state.value === 'degraded') return `服务响应偏慢 ${latency.value}ms（${base}）`
+  return `服务应答 ${latency.value}ms（${base}）`
+})
 
 async function probe() {
   const t0 = performance.now()
@@ -27,7 +36,7 @@ onUnmounted(() => window.clearInterval(timer))
 </script>
 
 <template>
-  <div class="health" :class="state" :title="`服务状态：${state}`">
+  <div class="health" :class="state" :title="tip">
     <i class="dot" />
     <span class="num">{{ state === 'down' ? '离线' : latency + 'ms' }}</span>
   </div>

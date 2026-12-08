@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -83,9 +84,12 @@ func (s *Store) UpsertShares(ctx context.Context, items []ShareLink) (int, error
 
 // SearchShares 按书名/作者做子串匹配。几百到几万条的规模，LIKE 足够；
 // 真到十万级再换 FTS5，不提前上复杂度。
-func (s *Store) SearchShares(ctx context.Context, q string, limit int) ([]ShareLink, error) {
+func (s *Store) SearchShares(ctx context.Context, q string, limit, offset int) ([]ShareLink, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	q = strings.TrimSpace(q)
 	if q == "" {
@@ -97,7 +101,7 @@ func (s *Store) SearchShares(ctx context.Context, q string, limit int) ([]ShareL
 		       COALESCE(size_text,''), COALESCE(note,''), COALESCE(origin,'manual'), COALESCE(created_at,0)
 		FROM share_links
 		WHERE title LIKE ? ESCAPE '\' OR author LIKE ? ESCAPE '\'
-		ORDER BY id DESC LIMIT ?`, like, like, limit)
+		ORDER BY id DESC LIMIT ? OFFSET ?`, like, like, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -105,24 +109,56 @@ func (s *Store) SearchShares(ctx context.Context, q string, limit int) ([]ShareL
 	return scanShares(rows)
 }
 
-// ListShares 给管理页用：不传 q 就是最近导入的一批。
-func (s *Store) ListShares(ctx context.Context, q string, limit int) ([]ShareLink, error) {
+// ListShares 给管理页用：不传 q 就是最近导入的一批。offset 用于「加载更多」。
+func (s *Store) ListShares(ctx context.Context, q string, limit, offset int) ([]ShareLink, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	q = strings.TrimSpace(q)
 	if q == "" {
 		rows, err := s.db.QueryContext(ctx, `
 			SELECT id, title, COALESCE(author,''), url, COALESCE(passcode,''), drive_type,
 			       COALESCE(size_text,''), COALESCE(note,''), COALESCE(origin,'manual'), COALESCE(created_at,0)
-			FROM share_links ORDER BY id DESC LIMIT ?`, limit)
+			FROM share_links ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		return scanShares(rows)
 	}
-	return s.SearchShares(ctx, q, limit)
+	return s.SearchShares(ctx, q, limit, offset)
+}
+
+// UpdateShareFields 只改用户能改的四个字段：标题、作者、提取码、备注。
+// 链接和来源盘不动 —— 改了链接就不是同一条分享了，该删了重导。
+func (s *Store) UpdateShareFields(ctx context.Context, id int64, title, author, passcode, note string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE share_links SET title = ?, author = ?, passcode = ?, note = ?
+		WHERE id = ?`, strings.TrimSpace(title), strings.TrimSpace(author), strings.TrimSpace(passcode), strings.TrimSpace(note), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// CountSharesByQuery 让「带搜索词」的总数也准，前端才能判断还有没有下一页。
+func (s *Store) CountSharesByQuery(ctx context.Context, q string) (int, error) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return s.CountShares(ctx)
+	}
+	like := "%" + escapeLike(q) + "%"
+	var n int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM share_links
+		WHERE title LIKE ? ESCAPE '\' OR author LIKE ? ESCAPE '\'`, like, like).Scan(&n)
+	return n, err
 }
 
 func (s *Store) DeleteShare(ctx context.Context, id int64) error {
@@ -134,6 +170,28 @@ func (s *Store) DeleteShare(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// GetShare 取一条，给「编辑」用：PATCH 只传改动的字段，其余从现值兜底。
+func (s *Store) GetShare(ctx context.Context, id int64) (ShareLink, bool, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, title, COALESCE(author,''), url, COALESCE(passcode,''), drive_type,
+		       COALESCE(size_text,''), COALESCE(note,''), COALESCE(origin,'manual'), COALESCE(created_at,0)
+		FROM share_links WHERE id = ?`, id)
+	var it ShareLink
+	var ts int64
+	err := row.Scan(&it.ID, &it.Title, &it.Author, &it.URL, &it.Passcode, &it.DriveType,
+		&it.SizeText, &it.Note, &it.Origin, &ts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ShareLink{}, false, nil
+	}
+	if err != nil {
+		return ShareLink{}, false, err
+	}
+	if ts > 0 {
+		it.CreatedAt = time.Unix(ts, 0)
+	}
+	return it, true, nil
 }
 
 func (s *Store) CountShares(ctx context.Context) (int, error) {

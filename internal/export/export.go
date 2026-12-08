@@ -92,6 +92,8 @@ const epubCSS = `body { margin: 0 5%; line-height: 1.75; }
 h1 { font-size: 1.3em; margin: 1.2em 0 0.8em; text-align: center; }
 p { text-indent: 2em; margin: 0 0 0.9em; text-align: justify; }
 .meta { text-indent: 0; text-align: center; color: #666; font-size: 0.9em; }
+.cover { margin: 0; padding: 0; text-align: center; }
+.cover img { max-width: 100%; max-height: 100%; }
 `
 
 func chapterXHTML(title string, paras []string) string {

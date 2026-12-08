@@ -29,7 +29,7 @@ type Server struct {
 
 func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
 	guard := netguard.New(cfg.AllowPrivateSources)
-	return &Server{
+	s := &Server{
 		cfg:      cfg,
 		st:       st,
 		webFS:    webFS,
@@ -47,6 +47,10 @@ func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
 			},
 		},
 	}
+	// 导出件不能只进不出：一个 400 章的书就是十几 MB，导几本就把盘吃掉。
+	// 后台慢慢清，规则写在 gc.go 里。
+	s.startExportGC()
+	return s
 }
 
 // engine 造一个带 SSRF 守卫的书源引擎。所有抓取都必须经过这里，
@@ -102,6 +106,13 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/shares/import", s.requireAdmin(s.handleShareImport))
 	mux.Handle("GET /api/v1/shares", s.requireAdmin(s.handleShareList))
 	mux.Handle("DELETE /api/v1/shares/{id}", s.requireAdmin(s.handleShareDelete))
+	mux.Handle("PATCH /api/v1/shares/{id}", s.requireAdmin(s.handleShareUpdate))
+
+	// 用户管理：邀请码和账号都在「设置」页里，两件事同一种权限，不再拆两个页面。
+	mux.Handle("GET /api/v1/users", s.requireAdmin(s.handleUserList))
+	mux.Handle("PATCH /api/v1/users/{id}", s.requireAdmin(s.handleUserUpdate))
+	mux.Handle("POST /api/v1/users/{id}/password", s.requireAdmin(s.handleUserResetPassword))
+	mux.Handle("DELETE /api/v1/users/{id}", s.requireAdmin(s.handleUserDelete))
 
 	// Telegram 频道抓取：给分享库自动进料。同步是同步执行的（最多翻 5 页），
 	// 失败要立刻告诉用户是网络不通还是频道不对。

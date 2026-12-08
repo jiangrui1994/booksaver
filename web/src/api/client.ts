@@ -121,6 +121,36 @@ export function deleteInvite(id: number) {
   return request<{ ok: boolean }>(`/api/v1/invites/${id}`, { method: 'DELETE' })
 }
 
+export interface UserItem {
+  id: number
+  username: string
+  role: 'admin' | 'user'
+  status: 'active' | 'disabled'
+  createdAt: number
+}
+
+export function listUsers() {
+  return request<{ items: UserItem[] }>('/api/v1/users')
+}
+
+export function updateUser(id: number, patch: { role?: string; status?: string }) {
+  return request<{ ok: boolean }>(`/api/v1/users/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch)
+  })
+}
+
+export function resetUserPassword(id: number, password: string) {
+  return request<{ ok: boolean }>(`/api/v1/users/${id}/password`, {
+    method: 'POST',
+    body: JSON.stringify({ password })
+  })
+}
+
+export function deleteUser(id: number) {
+  return request<{ ok: boolean }>(`/api/v1/users/${id}`, { method: 'DELETE' })
+}
+
 export interface SearchBook {
   key: string
   title: string
@@ -356,6 +386,8 @@ export interface TocResponse {
   latestChapter?: string
   chapters: TocChapter[]
   cached: boolean
+  /** 目录不是刚抓的，而是「原地址失效后用历史记录兜底」 */
+  stale?: boolean
   elapsedMs: number
 }
 
@@ -662,11 +694,20 @@ export function importShares(text: string) {
   })
 }
 
-export function listShares(q = '', limit = 50) {
+export function listShares(q = '', limit = 50, offset = 0) {
   const qs = new URLSearchParams()
   if (q) qs.set('q', q)
   qs.set('limit', String(limit))
-  return request<{ items: ShareRow[]; total: number }>('/api/v1/shares?' + qs.toString())
+  if (offset > 0) qs.set('offset', String(offset))
+  return request<{ items: ShareRow[]; total: number; offset: number }>('/api/v1/shares?' + qs.toString())
+}
+
+/** 只改传进来的字段，其余保持原值（后端按现值兜底） */
+export function updateShare(id: number, patch: { title?: string; author?: string; passcode?: string; note?: string }) {
+  return request<{ ok: boolean; id: number }>(`/api/v1/shares/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch)
+  })
 }
 
 export function deleteShare(id: number) {
@@ -709,7 +750,10 @@ export function fetchTransfer(jobId: number) {
 export function imgUrl(url?: string) {
   if (!url) return ''
   if (url.startsWith('data:') || url.startsWith('/api/')) return url
-  return `/api/v1/img?u=${encodeURIComponent(url)}`
+  // <img> 带不了 Authorization 头，把 access token 挂到 query 上；
+  // 服务端只认 token，不再是一个谁都能借用的公网图片代理。
+  const t = getToken()
+  return `/api/v1/img?u=${encodeURIComponent(url)}${t ? `&t=${encodeURIComponent(t)}` : ''}`
 }
 
 export function sourceToggle(id: number, enabled: boolean) {
