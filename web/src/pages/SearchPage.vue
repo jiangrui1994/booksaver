@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import BookCard from '../components/BookCard.vue'
 import DownloadDialog from '../components/DownloadDialog.vue'
 import TransferDialog from '../components/TransferDialog.vue'
-import { searchStream, createExportFromSource, type SearchBook, type SearchEvent, ApiError } from '../api/client'
+import {
+  searchStream,
+  createExportFromSource,
+  downloadExport,
+  fetchExport,
+  type SearchBook,
+  type SearchEvent,
+  ApiError
+} from '../api/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -163,10 +171,56 @@ function openBook(book: SearchBook) {
   })
 }
 
-/* 搜索页直接下单导出：后台抓完章节就能在任务中心下载，不用先点进阅读页 */
+/* 搜索页直接下单导出：后台抓章节，抓完立刻把文件推给浏览器——
+   用户点「下载」期待的是「文件出现在下载目录」，不是「去任务中心再点一次」。 */
 const dlBusy = ref('')
 const dlMsg = ref('')
 const dlJobId = ref(0)
+const dlPollingJob = ref(0)
+let dlTimer: number | undefined
+
+function stopDownloadPoll() {
+  if (dlTimer) window.clearInterval(dlTimer)
+  dlTimer = undefined
+  dlPollingJob.value = 0
+}
+
+/** 轮询这一单导出：完成后直接触发浏览器保存 */
+function pollDownload(jobId: number, title: string, format: 'txt' | 'epub') {
+  stopDownloadPoll()
+  dlPollingJob.value = jobId
+  const startedAt = Date.now()
+  const fmt = format.toUpperCase()
+  dlTimer = window.setInterval(async () => {
+    try {
+      const j = await fetchExport(jobId)
+      if (j.status === 'done') {
+        stopDownloadPoll()
+        dlMsg.value = `《${title}》${fmt} 导出完成，正在下载到本地…`
+        try {
+          await downloadExport(jobId, j.fileName || `${title}.${format}`)
+          dlMsg.value = `《${title}》${fmt} 已下载到本地（${j.fileName || title + '.' + format}），去浏览器的下载目录就能看到。`
+        } catch {
+          dlMsg.value = `《${title}》导出完成，但自动下载被浏览器拦下了，去「任务」里点「下载到本机」。`
+        }
+        return
+      }
+      if (j.status === 'failed') {
+        stopDownloadPoll()
+        dlMsg.value = `《${title}》导出失败：${j.error || '未知原因'}`
+        return
+      }
+      dlMsg.value = `《${title}》${fmt} 导出中 ${j.progress || 0}%（${j.written || 0}/${j.chapters || 0} 章），完成后自动下载，别关这个页面…`
+      // 大书 20 分钟也够呛，兜底一句别让人对着「导出中」干等
+      if (Date.now() - startedAt > 20 * 60 * 1000) {
+        stopDownloadPoll()
+        dlMsg.value = `《${title}》还在后台导出，可以去「任务」里看进度并手动下载。`
+      }
+    } catch {
+      // 网络抖动不该打断下载：下一轮继续问
+    }
+  }, 2000)
+}
 
 async function download(b: SearchBook, format: 'txt' | 'epub') {
   const hit = readableOf(b)
@@ -183,7 +237,8 @@ async function download(b: SearchBook, format: 'txt' | 'epub') {
       format
     })
     dlJobId.value = job.jobId
-    dlMsg.value = `《${b.title}》${format.toUpperCase()} 已开始导出（任务 #${job.jobId}），章节正在后台抓取；抓完去「任务」里下载到本机。`
+    dlMsg.value = `《${b.title}》${format.toUpperCase()} 已开始导出（任务 #${job.jobId}），完成后自动下载到本地…`
+    pollDownload(job.jobId, b.title, format)
   } catch (e: any) {
     dlMsg.value = `《${b.title}》导出失败：${e?.message || '未知错误'}`
   } finally {
@@ -319,6 +374,12 @@ watch(
     if (typeof v === 'string' && v.trim() && v !== q.value) run(v)
   }
 )
+
+// 页面真的被销毁时把轮询收掉；keep-alive 切走时留着，用户可能只是去别处逛一圈
+onUnmounted(() => {
+  abort.value?.abort()
+  stopDownloadPoll()
+})
 </script>
 
 <template>

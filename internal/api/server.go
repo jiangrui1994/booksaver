@@ -86,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/uploads/{id}", s.requireAuth(http.HandlerFunc(s.handleUploadGet)))
 	mux.Handle("GET /api/v1/jobs", s.requireAuth(http.HandlerFunc(s.handleJobsList)))
 	mux.Handle("DELETE /api/v1/jobs/{id}", s.requireAuth(http.HandlerFunc(s.handleJobDelete)))
+	mux.Handle("POST /api/v1/jobs/{id}/retry", s.requireAuth(http.HandlerFunc(s.handleJobRetry)))
 
 	// 网盘：绑定账号、体检、转存（转存是任务化的，查进度走 /transfers/{id}）
 	mux.Handle("POST /api/v1/drives", s.requireAuth(http.HandlerFunc(s.handleDriveBind)))

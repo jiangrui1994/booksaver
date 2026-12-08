@@ -398,8 +398,17 @@ func (s *Server) runTransfer(jobID, userID int64, in TransferPayload) {
 	if saved > 0 && saved < len(names) {
 		names = names[:saved]
 	}
+	// 夸克对「整包分享」经常不回 title，任务行就会没有名字。兜底用第一个文件名，
+	// 再不行用分享链接本身——总之别让一条成功的任务看起来像失败的。
+	title := share.Title
+	if title == "" && len(names) > 0 {
+		title = names[0]
+	}
+	if title == "" {
+		title = in.ShareURL
+	}
 	result := fmt.Sprintf(`{"files":%d,"names":%s,"toDir":%s,"driveType":%s,"shareTitle":%s}`,
-		saved, jsonList(names), jsonStrings(in.ToDir), jsonStrings(d.Type), jsonStrings(share.Title))
+		saved, jsonList(names), jsonStrings(in.ToDir), jsonStrings(d.Type), jsonStrings(title))
 	_ = s.st.UpdateJobResult(ctx, jobID, result)
 	_ = s.st.UpdateJob(ctx, jobID, "done", 100, "", "")
 	slog.Info("转存完成", "job", jobID, "drive", d.Type, "files", saved, "dir", in.ToDir)

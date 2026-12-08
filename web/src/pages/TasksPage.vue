@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import {
-  createExport,
   deleteJob,
   downloadExport,
   fetchJobs,
   listDrives,
+  retryJob,
   uploadExport,
   type DriveAccount,
   type JobRow
@@ -85,15 +85,19 @@ async function remove(j: JobRow) {
   }
 }
 
+// again 交给后端按 payload 重建同类任务：导出、转存都能重试，
+// 上传任务后端会回 400 并说明去导出任务那一行点「存网盘」。
 async function again(j: JobRow) {
-  if (!j.bookSourceId || !j.format) return
   busyId.value = j.jobId
+  error.value = ''
+  notice.value = ''
   try {
-    const r = await createExport(j.bookSourceId, j.format as 'txt' | 'epub')
-    notice.value = `已重新发起导出 #${r.jobId}`
+    const r = await retryJob(j.jobId)
+    const label = j.type === 'transfer' ? '转存' : '导出'
+    notice.value = `已重新发起${label} #${r.jobId}`
     await load(true)
   } catch (e: any) {
-    error.value = e?.message || '重新导出发起失败'
+    error.value = e?.message || `重新发起失败`
   } finally {
     busyId.value = null
   }
@@ -227,7 +231,7 @@ onBeforeUnmount(() => {
     <article v-for="j in shown" :key="j.jobId" class="row">
       <div class="line1">
         <h3 class="title">
-          {{ j.title || (j.type === 'transfer' ? '（分享已失效）' : j.fileName || '（已删除的书）') }}
+          {{ j.title || j.shareTitle || (j.names && j.names[0]) || j.fileName || (j.type === 'transfer' ? '（未命名分享）' : '（已删除的书）') }}
           <span class="fmt">{{
             j.type === 'transfer' ? '转存' : j.type === 'upload' ? '上传' : (j.format || '').toUpperCase()
           }}</span>
@@ -290,12 +294,12 @@ onBeforeUnmount(() => {
             存网盘
           </AppButton>
           <AppButton
-            v-if="j.status === 'done' || j.status === 'failed'"
+            v-if="j.type !== 'upload' && (j.status === 'done' || j.status === 'failed')"
             size="sm"
             :disabled="busyId === j.jobId"
             @click="again(j)"
           >
-            再导一次
+            {{ j.type === 'transfer' ? '再转存一次' : '再导一次' }}
           </AppButton>
           <button
             v-if="j.status === 'done' || j.status === 'failed'"

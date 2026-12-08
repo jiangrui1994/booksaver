@@ -114,6 +114,11 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 		}
 		if j.Type == store.JobTypeTransfer {
 			it.Title = it.ShareTitle
+			// 分享标题经常是空的（夸克对「文件夹分享」不返回 title），
+			// 那就用转进去的第一条名字当标题——总比让任务行显示「分享已失效」强。
+			if it.Title == "" && len(it.Names) > 0 {
+				it.Title = it.Names[0]
+			}
 			items = append(items, it)
 			continue
 		}
@@ -172,6 +177,78 @@ func (s *Server) handleJobDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleJobRetry 用原任务的 payload 重新建一条同类型任务。
+//
+// 为什么不让前端拼参数：三类任务的 payload 形状完全不同（导出是 bookSourceId+format、
+// 转存是分享链接+目录+fid 列表、上传是导出任务号+账号+目录）。前端要把这些内部结构抄一遍
+// 才能重试，任务中心只需要传一个 jobId 就够。
+func (s *Server) handleJobRetry(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "任务号不合法")
+		return
+	}
+	job, err := s.st.GetJob(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "任务不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取任务失败")
+		return
+	}
+	if job.UserID != claims.UserID && claims.Role != "admin" {
+		writeErr(w, r, http.StatusForbidden, "FORBIDDEN", "无权重试该任务")
+		return
+	}
+
+	switch job.Type {
+	case store.JobTypeExport:
+		var p store.ExportPayload
+		if json.Unmarshal([]byte(job.Payload), &p) != nil || p.BookSourceID <= 0 ||
+			(p.Format != "txt" && p.Format != "epub") {
+			writeErr(w, r, http.StatusBadRequest, "BAD_PAYLOAD", "这条任务的书籍信息不完整，没法重试")
+			return
+		}
+		ref, err := s.st.GetBookSourceRef(r.Context(), p.BookSourceID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, r, http.StatusConflict, "BOOK_GONE", "这本书的来源记录已经不在了，去「找书」页重新下一单")
+			return
+		}
+		if err != nil {
+			writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取书籍记录失败")
+			return
+		}
+		jobID, err := s.st.CreateJob(r.Context(), store.JobTypeExport, claims.UserID, p)
+		if err != nil {
+			writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "创建导出任务失败")
+			return
+		}
+		go s.runExport(jobID, claims.UserID, ref, p.Format)
+		writeJSON(w, http.StatusAccepted, map[string]any{"jobId": jobID, "status": "queued"})
+
+	case store.JobTypeTransfer:
+		var in TransferPayload
+		if json.Unmarshal([]byte(job.Payload), &in) != nil || strings.TrimSpace(in.ShareURL) == "" {
+			writeErr(w, r, http.StatusBadRequest, "BAD_PAYLOAD", "这条任务没有记下分享链接，去「分享库」里重新转一次")
+			return
+		}
+		jobID, err := s.st.CreateJob(r.Context(), store.JobTypeTransfer, claims.UserID, in)
+		if err != nil {
+			writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "创建转存任务失败")
+			return
+		}
+		go s.runTransfer(jobID, claims.UserID, in)
+		writeJSON(w, http.StatusAccepted, map[string]any{"jobId": jobID, "status": "queued"})
+
+	default:
+		// 上传任务没有 payload 之外的落点信息（文件名、大小、mime 都在导出时算），
+		// 重算一遍等于把 upload 的入参逻辑复制一份，不如让用户从导出任务里重新点「存网盘」。
+		writeErr(w, r, http.StatusBadRequest, "NOT_RETRYABLE", "上传任务不能单独重试，去导出任务那一行点「存网盘」")
+	}
 }
 
 // baseName 只取路径最后一段，避免把服务器目录结构回给前端。

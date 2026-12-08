@@ -546,6 +546,11 @@ export function deleteJob(jobId: number) {
   return request<{ ok: boolean }>(`/api/v1/jobs/${jobId}`, { method: 'DELETE' })
 }
 
+/** 按原任务 payload 重建一条同类任务（导出/转存可重试），返回新任务号 */
+export function retryJob(jobId: number) {
+  return request<{ jobId: number; status: string }>(`/api/v1/jobs/${jobId}/retry`, { method: 'POST' })
+}
+
 /** 把导出产物推到自己的网盘（不经过浏览器下载再上传）；dir 留空 = 网盘主目录 */
 export function uploadExport(exportJobId: number, driveId: number, dir = '') {
   return request<{ jobId: number; status: string; fileName: string; fileSize: number; dir: string }>(

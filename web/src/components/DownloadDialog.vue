@@ -43,7 +43,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </button>
 
       <p class="tip">
-        两种都是后台任务：先生成到服务器的 <code>exports/</code> 目录，抓完到「任务」里点「下载到本机」取回，也可以直接存进网盘。
+        选完就开始导出：章节抓完会自动把文件下载到你电脑的下载目录，不用再去任务中心点一次。大书要等几分钟，期间别关页面。
       </p>
     </div>
   </section>
