@@ -96,6 +96,9 @@ if (token) {
 
 const routes = {
   home: '/',
+  'search-history': '/',
+  'download-dialog': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'download-epub': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
   'search-fixme': '/',
   search: '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
   'search-share': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
@@ -140,7 +143,7 @@ const routes = {
 }
 
 // 搜索页真的会并发打真实站点，要等流式结果落定
-const waits = { search: 14000, 'search-share': 14000, 'search-tg': 14000, 'search-back': 14000, 'transfer-dialog': 14000, 'transfer-dirs': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
+const waits = { 'download-dialog': 14000, 'download-epub': 14000, search: 14000, 'search-share': 14000, 'search-tg': 14000, 'search-back': 14000, 'transfer-dialog': 14000, 'transfer-dirs': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
 
 for (const name of shots) {
   const key = name.replace(/\.png$/, '').replace(/^app-/, '')
@@ -285,8 +288,31 @@ for (const name of shots) {
     })
     await sleep(700)
   }
-  if (key === 'search-fixme') {
+  // 搜索历史只存在浏览器里，先塞几条再回首页，拍「最近」那排
+  if (key === 'search-history') {
     await send('Runtime.evaluate', {
+      expression: `localStorage.setItem('booksaver.searchHistory', JSON.stringify(['诡秘之主','找到你的为什么','剑来','三体']))`
+    })
+    await sleep(300)
+    await send('Page.navigate', { url: baseUrl + '/' })
+    await sleep(1800)
+  }
+  if (key === 'download-epub' || key === 'download-dialog') {
+    await send('Runtime.evaluate', {
+      expression:
+        "[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '下载' && !b.disabled)?.click()"
+    })
+    await sleep(900)
+  }
+  // 选完格式应该真的提交任务，顶部出现「已提交…任务 #」的回执
+  if (key === 'download-epub') {
+    await send('Runtime.evaluate', {
+      expression:
+        "[...document.querySelectorAll('.panel .opt')].find(b => b.textContent.includes('EPUB'))?.click()"
+    })
+    await sleep(3500)
+  }
+  if (key === 'search-fixme') {    await send('Runtime.evaluate', {
       expression: "(() => { const inp = document.querySelector('.searchbar input'); if (!inp) return 'no input'; inp.value='找到你的为什么'; inp.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('.searchbar button')?.click(); return 'ok' })()"
     })
     await sleep(15000)

@@ -136,7 +136,8 @@ const coverBroken = ref(false)
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
-  align-items: flex-end;
+  align-items: stretch;
   justify-content: center;
+  min-width: 104px;
 }
 </style>

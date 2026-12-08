@@ -3,6 +3,7 @@ import { computed, ref, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import BookCard from '../components/BookCard.vue'
+import DownloadDialog from '../components/DownloadDialog.vue'
 import TransferDialog from '../components/TransferDialog.vue'
 import { searchStream, createExportFromSource, type SearchBook, type SearchEvent, ApiError } from '../api/client'
 
@@ -92,6 +93,47 @@ const tabEmptyText = computed(() => {
 
 const hotWords = ['诡秘之主', '三体', '大奉打更人', '凡人修仙传', '道诡异仙', '剑来']
 
+/* 搜索历史存 localStorage：一本书的槽位只值几十字节，但省下的重复输入很实在。
+   同一个浏览器多账号会共享，这在这里是优点（换账号照样想搜同一本）。 */
+const HISTORY_KEY = 'booksaver.searchHistory'
+const HISTORY_MAX = 10
+const historyWords = ref<string[]>([])
+const downloadFor = ref<SearchBook | null>(null)
+
+function loadHistory() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]')
+    historyWords.value = Array.isArray(arr)
+      ? arr.filter((x) => typeof x === 'string' && x.trim()).slice(0, HISTORY_MAX)
+      : []
+  } catch {
+    historyWords.value = []
+  }
+}
+
+function saveHistory(list: string[]) {
+  historyWords.value = list.slice(0, HISTORY_MAX)
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(historyWords.value))
+  } catch {
+    // 隐私模式 / 配额满：记不住也不该影响搜索本身
+  }
+}
+
+function rememberWord(kw: string) {
+  const k = kw.trim()
+  if (!k) return
+  saveHistory([k, ...historyWords.value.filter((x) => x !== k)])
+}
+
+function forgetWord(k: string) {
+  saveHistory(historyWords.value.filter((x) => x !== k))
+}
+
+function clearHistory() {
+  saveHistory([])
+}
+
 /**
  * 能开读的来源：必须同时有 sourceId 与 bookUrl。
  * 少一个都开不了——书源规则大多拿 bookUrl 打不开详情页，空地址点进去只会白屏。
@@ -129,7 +171,7 @@ const dlJobId = ref(0)
 async function download(b: SearchBook, format: 'txt' | 'epub') {
   const hit = readableOf(b)
   if (!hit) return
-  dlBusy.value = b.key + ':' + format
+  dlBusy.value = b.key
   dlMsg.value = ''
   dlJobId.value = 0
   try {
@@ -149,10 +191,18 @@ async function download(b: SearchBook, format: 'txt' | 'epub') {
   }
 }
 
+/** 弹窗里选了格式就下单：弹窗先关，进度回执留在顶部提示条上 */
+function pickFormat(format: 'txt' | 'epub') {
+  const b = downloadFor.value
+  downloadFor.value = null
+  if (b) void download(b, format)
+}
+
 async function run(keyword?: string) {
   const kw = (keyword ?? q.value).trim()
   if (!kw) return
   q.value = kw
+  rememberWord(kw)
 
   abort.value?.abort()
   const ac = new AbortController()
@@ -255,6 +305,7 @@ function score(b: SearchBook, keyword: string) {
 
 // 支持 /?q=书名 深链：刷新、分享链接都能直接复现这次搜索
 onMounted(() => {
+  loadHistory()
   const preset = route.query.q
   if (typeof preset === 'string' && preset.trim()) run(preset)
 })
@@ -288,6 +339,19 @@ watch(
         {{ status === 'loading' ? '搜索中…' : '搜索' }}
       </AppButton>
     </form>
+
+    <div v-if="historyWords.length" class="hot history">
+      <span class="hot-label">最近</span>
+      <span v-for="w in historyWords" :key="w" class="hist">
+        <button class="hist-word" type="button" :title="`再搜一次「${w}」`" @click="run(w)">
+          {{ w }}
+        </button>
+        <button class="hist-x" type="button" :title="`从历史里删掉「${w}」`" @click="forgetWord(w)">
+          ✕
+        </button>
+      </span>
+      <button class="hist-clear" type="button" @click="clearHistory">清空历史</button>
+    </div>
 
     <div class="hot">
       <span class="hot-label">试试</span>
@@ -383,24 +447,14 @@ watch(
           >
             在线阅读
           </AppButton>
-          <div class="dl-row">
-            <AppButton
-              size="sm"
-              :disabled="!canRead(b)"
-              :title="canRead(b) ? '导出 TXT 并下载' : readHint(b)"
-              @click="download(b, 'txt')"
-            >
-              {{ dlBusy === b.key + ':txt' ? '提交中…' : 'TXT' }}
-            </AppButton>
-            <AppButton
-              size="sm"
-              :disabled="!canRead(b)"
-              :title="canRead(b) ? '导出 EPUB 并下载' : readHint(b)"
-              @click="download(b, 'epub')"
-            >
-              {{ dlBusy === b.key + ':epub' ? '提交中…' : 'EPUB' }}
-            </AppButton>
-          </div>
+          <AppButton
+            size="sm"
+            :disabled="!canRead(b) || dlBusy === b.key"
+            :title="canRead(b) ? '导出 TXT / EPUB 后下载' : readHint(b)"
+            @click="downloadFor = b"
+          >
+            {{ dlBusy === b.key ? '提交中…' : '下载' }}
+          </AppButton>
           <AppButton
             size="sm"
             :disabled="!b.shareUrl"
@@ -421,6 +475,13 @@ watch(
     </p>
     <p v-else>换个关键词，或者少写几个字再试。</p>
   </section>
+
+  <DownloadDialog
+    v-if="downloadFor"
+    :title="downloadFor.title"
+    @close="downloadFor = null"
+    @pick="pickFormat"
+  />
 
   <TransferDialog
     v-if="transferFor"
@@ -506,6 +567,68 @@ watch(
   gap: var(--sp-2);
   flex-wrap: wrap;
   margin-bottom: var(--sp-10);
+}
+
+/* 历史记录紧跟在搜索框下面，视觉上属于输入区，所以不吃下面那一大块间距 */
+.hot.history {
+  margin-bottom: var(--sp-3);
+}
+
+.hist {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.hist-word {
+  border: 0;
+  background: none;
+  padding: 6px 2px 6px 11px;
+  font-family: inherit;
+  font-size: var(--fz-body-s);
+  color: var(--ink-2);
+  cursor: pointer;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hist-word:hover {
+  color: var(--accent);
+}
+
+.hist-x {
+  border: 0;
+  background: none;
+  padding: 6px 9px 6px 3px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.hist-x:hover {
+  color: var(--warn);
+}
+
+.hist-clear {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.hist-clear:hover {
+  color: var(--ink-2);
 }
 
 .hot-label {
@@ -681,12 +804,6 @@ watch(
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
-}
-
-.dl-row {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
 }
 
 .dlmsg {
