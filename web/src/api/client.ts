@@ -320,6 +320,8 @@ export interface TocResponse {
 export interface ChapterResponse {
   bookSourceId: number
   idx: number
+  /** 请求的章节抓不到、服务端自动后跳时，这里是原始请求的序号 */
+  requestedIdx?: number
   title: string
   content: string
   prev: number
@@ -327,14 +329,20 @@ export interface ChapterResponse {
   total: number
   cached: boolean
   elapsedMs: number
+  /** 被跳过的章节，以及各自失败的原因 */
+  skipped?: { idx: number; title: string; reason: string }[]
+  /** 服务端拼好的提示文案，直接展示 */
+  notice?: string
 }
 
 /** 取目录（服务器会按需缓存到本地库，第二回就是秒开）。url 与 bsid 给一个即可 */
-export function fetchToc(sourceId: number, opts: { url?: string; bsid?: number; refresh?: boolean }) {
+export function fetchToc(sourceId: number, opts: { url?: string; bsid?: number; refresh?: boolean; title?: string }) {
   const q = new URLSearchParams()
   if (opts.url) q.set('url', opts.url)
   if (opts.bsid) q.set('bsid', String(opts.bsid))
   if (opts.refresh) q.set('refresh', '1')
+  // 书名兜底：源站详情页规则失配时后端会存下「未命名」，这里把搜索结果里的书名带过去
+  if (opts.title) q.set('title', opts.title)
   return request<TocResponse>(`/api/v1/sources/${sourceId}/toc?${q.toString()}`)
 }
 

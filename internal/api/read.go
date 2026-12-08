@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -69,6 +70,7 @@ func (s *Server) handleTOC(w http.ResponseWriter, r *http.Request) {
 		bookURL = ref.BookURL
 		if !refresh {
 			if resp, ok := s.loadCachedTOC(r.Context(), bsParam); ok {
+				applyTitleHint(&resp, r)
 				resp.ElapsedMS = time.Since(start).Milliseconds()
 				writeJSON(w, http.StatusOK, resp)
 				return
@@ -84,6 +86,7 @@ func (s *Server) handleTOC(w http.ResponseWriter, r *http.Request) {
 	if !refresh {
 		if bsID, _, err := s.st.LookupBookSource(r.Context(), sourceID, bookURL); err == nil {
 			if resp, ok := s.loadCachedTOC(r.Context(), bsID); ok {
+				applyTitleHint(&resp, r)
 				resp.ElapsedMS = time.Since(start).Milliseconds()
 				writeJSON(w, http.StatusOK, resp)
 				return
@@ -172,6 +175,18 @@ func (s *Server) handleTOC(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// applyTitleHint 缓存里的书名是建档时抓的，若当时源站详情页规则失配就会留下「未命名」。
+// 客户端的 title 参数是用户搜索时看到的名字，比「未命名」可信，用它兜住。
+func applyTitleHint(resp *tocResponse, r *http.Request) {
+	hint := strings.TrimSpace(r.URL.Query().Get("title"))
+	if hint == "" {
+		return
+	}
+	if resp.Title == "" || resp.Title == "未命名" {
+		resp.Title = hint
+	}
+}
+
 func (s *Server) loadCachedTOC(ctx context.Context, bsID int64) (tocResponse, bool) {
 	ref, err := s.st.GetBookSourceRef(ctx, bsID)
 	if err != nil {
@@ -201,6 +216,7 @@ func (s *Server) loadCachedTOC(ctx context.Context, bsID int64) (tocResponse, bo
 type chapterResponse struct {
 	BookSourceID int64  `json:"bookSourceId"`
 	Idx          int    `json:"idx"`
+	RequestedIdx int    `json:"requestedIdx,omitempty"`
 	Title        string `json:"title"`
 	Content      string `json:"content"`
 	Prev         int    `json:"prev"`
@@ -208,7 +224,26 @@ type chapterResponse struct {
 	Total        int    `json:"total"`
 	Cached       bool   `json:"cached"`
 	ElapsedMS    int64  `json:"elapsedMs"`
+	// 目标章抓不到时自动向后跳，这里把「跳过了哪些章、为什么」带回前端
+	// 让阅读器能明说一句，而不是让用户对着空白页猜。
+	Skipped []skipNote `json:"skipped,omitempty"`
+	Notice  string     `json:"notice,omitempty"`
 }
+
+type skipNote struct {
+	Idx    int    `json:"idx"`
+	Title  string `json:"title"`
+	Reason string `json:"reason"`
+}
+
+// maxChapterSkip 一章抓不到时最多再往后试几章。
+// 实测盗版站的「开头几章缺失」很常见（《诡秘之主》就是第 1–4 章全 404、第 5 章才正常），
+// 所以给到 8 章；配合 perChapterTimeout，站点整体超时时也不会真的拖 8 × 8 秒。
+const maxChapterSkip = 8
+
+// perChapterTimeout 单次抓取的上限。整章循环共用 chapterTimeout，这里再收一层，
+// 保证「前面几章都 404」时还有时间试下一章。
+const perChapterTimeout = 8 * time.Second
 
 // handleChapter 取单章正文：缓存优先，未命中才回源抓取。
 func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
@@ -283,16 +318,76 @@ func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), chapterTimeout)
 	defer cancel()
 
-	content, err := legado.NewEngine().Content(ctx, &src, ch.URL)
-	if err != nil {
-		writeErr(w, r, http.StatusBadGateway, "FETCH_FAILED", "抓取正文失败："+err.Error())
+	engine := legado.NewEngine()
+
+	// 从请求的这一章开始，抓不到就往后再试。几个真实场景：
+	// - 首章是「版权声明 / 站点公告」，规则抓回来是空的；
+	// - 站点中间漏章，URL 直接 404；
+	// - 换源缝合前，某些章节地址已经失效。
+	// 全部失败时把每一章的原因带出去，别只报一句「抓取失败」。
+	var skipped []skipNote
+	lastCode, lastMsg := "EMPTY_CONTENT", "正文是空的，可能是站点改版或规则失配"
+	content := ""
+	actualIdx := idx
+	actualTitle := ch.Title
+	got := false
+
+	for attempt := 0; attempt < maxChapterSkip; attempt++ {
+		try := idx + attempt
+		if total > 0 && try > total {
+			break
+		}
+		target, err := s.st.GetChapter(r.Context(), bsID, try)
+		if errors.Is(err, store.ErrNotFound) {
+			break
+		}
+		if err != nil {
+			writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取章节失败")
+			return
+		}
+		if ctx.Err() != nil {
+			break
+		}
+
+		chCtx, chCancel := context.WithTimeout(ctx, perChapterTimeout)
+		text, cerr := engine.Content(chCtx, &src, target.URL)
+		chCancel()
+		if chCtx.Err() != nil && ctx.Err() != nil {
+			// 总预算用尽，后面的章也不必再试
+			break
+		}
+
+		if cerr == nil {
+			text = cleanContent(text)
+			if text != "" {
+				content, actualIdx, actualTitle, got = text, try, target.Title, true
+				break
+			}
+			cerr = nil
+			lastCode, lastMsg = "EMPTY_CONTENT", "正文是空的，可能是站点改版或规则失配"
+			skipped = append(skipped, skipNote{Idx: try, Title: target.Title, Reason: "正文为空"})
+			continue
+		}
+
+		lastCode = "FETCH_FAILED"
+		lastMsg = "抓取正文失败：" + cerr.Error()
+		skipped = append(skipped, skipNote{Idx: try, Title: target.Title, Reason: cerr.Error()})
+	}
+
+	if !got {
+		// 把尝试过的章节串成一句，用户能立刻判断是「站点漏章」还是「整本源都坏了」
+		msg := lastMsg
+		if len(skipped) > 1 {
+			parts := make([]string, 0, len(skipped))
+			for _, s := range skipped {
+				parts = append(parts, fmt.Sprintf("第 %d 章 %s", s.Idx, s.Reason))
+			}
+			msg = "连续 " + strconv.Itoa(len(skipped)) + " 章都抓不到（" + strings.Join(parts, "；") + "）"
+		}
+		writeErr(w, r, http.StatusBadGateway, lastCode, msg)
 		return
 	}
-	content = cleanContent(content)
-	if content == "" {
-		writeErr(w, r, http.StatusBadGateway, "EMPTY_CONTENT", "正文是空的，可能是站点改版或规则失配")
-		return
-	}
+
 	if len(content) > maxContentSize {
 		content = content[:maxContentSize]
 		// 别把 UTF-8 字符切一半
@@ -300,13 +395,34 @@ func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
 			content = content[:len(content)-1]
 		}
 	}
-	if err := s.st.SaveChapterContent(r.Context(), bsID, idx, content); err != nil {
-		slog.Warn("正文缓存写入失败", "bsid", bsID, "idx", idx, "err", err)
+	if err := s.st.SaveChapterContent(r.Context(), bsID, actualIdx, content); err != nil {
+		slog.Warn("正文缓存写入失败", "bsid", bsID, "idx", actualIdx, "err", err)
 	}
 
 	resp.Content = content
+	resp.Idx = actualIdx
+	resp.Title = actualTitle
+	resp.Prev = maxInt(0, actualIdx-1)
+	resp.Next = nextInt(actualIdx, total)
+	if actualIdx != idx {
+		resp.RequestedIdx = idx
+		resp.Skipped = skipped
+		resp.Notice = buildSkipNotice(idx, actualIdx, skipped)
+	}
 	resp.ElapsedMS = time.Since(start).Milliseconds()
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// buildSkipNotice 拼一句人话，前端直接展示在阅读器顶部。
+func buildSkipNotice(from, to int, skipped []skipNote) string {
+	if len(skipped) == 0 {
+		return fmt.Sprintf("第 %d 章没有内容，已跳到第 %d 章。", from, to)
+	}
+	if len(skipped) == 1 {
+		return fmt.Sprintf("第 %d 章抓不到（%s），已跳到第 %d 章。", skipped[0].Idx, skipped[0].Reason, to)
+	}
+	first, last := skipped[0].Idx, skipped[len(skipped)-1].Idx
+	return fmt.Sprintf("第 %d–%d 章连续抓不到，已跳到第 %d 章。", first, last, to)
 }
 
 // cleanContent 把正文规整成可直接渲染的段落：多空行压成两行，去首尾空白。

@@ -10,10 +10,10 @@ import (
 
 func TestPwdID(t *testing.T) {
 	ok := map[string]string{
-		"https://pan.quark.cn/s/1a2b3c":                 "1a2b3c",
-		"https://pan.quark.cn/s/1a2b3c?entry=share":     "1a2b3c",
-		"https://pan.quark.cn/s/1a2b3c#/list/share":     "1a2b3c",
-		"  https://pan.quark.cn/s/abc  ":                "abc",
+		"https://pan.quark.cn/s/1a2b3c":             "1a2b3c",
+		"https://pan.quark.cn/s/1a2b3c?entry=share": "1a2b3c",
+		"https://pan.quark.cn/s/1a2b3c#/list/share": "1a2b3c",
+		"  https://pan.quark.cn/s/abc  ":            "abc",
 	}
 	for in, want := range ok {
 		got, err := PwdID(in)

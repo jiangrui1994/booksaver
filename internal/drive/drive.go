@@ -62,14 +62,14 @@ func errf(code, format string, args ...any) *Error {
 
 // 常见错误码
 const (
-	CodeCookieExpired   = "COOKIE_EXPIRED"
-	CodePasscodeNeeded  = "PASSCODE_REQUIRED"
-	CodeShareInvalid    = "SHARE_INVALID"
-	CodeRateLimited     = "RATE_LIMITED"
-	CodeNetwork         = "NETWORK"
-	CodeNotSupported    = "NOT_SUPPORTED"
-	CodeQuotaExceeded   = "QUOTA_EXCEEDED"
-	CodeUnknown         = "UNKNOWN"
+	CodeCookieExpired  = "COOKIE_EXPIRED"
+	CodePasscodeNeeded = "PASSCODE_REQUIRED"
+	CodeShareInvalid   = "SHARE_INVALID"
+	CodeRateLimited    = "RATE_LIMITED"
+	CodeNetwork        = "NETWORK"
+	CodeNotSupported   = "NOT_SUPPORTED"
+	CodeQuotaExceeded  = "QUOTA_EXCEEDED"
+	CodeUnknown        = "UNKNOWN"
 )
 
 // Options 是构造 provider 的开关。

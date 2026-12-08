@@ -338,6 +338,19 @@ func splitPrefix(seg string) (kind, rest string) {
 		return "json", seg[len("@json:"):]
 	case strings.HasPrefix(seg, "$"):
 		return "json", seg
+	// Legado 的旧式定位前缀。大量现成书源（尤其「下一页」按钮）都是这种写法：
+	//   text.下一页@href     按文本找节点
+	//   class.ptm-list-view-cell@a@href
+	//   id.content@p@text
+	//   tag.h1@text
+	case strings.HasPrefix(seg, "text."):
+		return "text", seg[len("text."):]
+	case strings.HasPrefix(seg, "class."):
+		return "css", "." + seg[len("class."):]
+	case strings.HasPrefix(seg, "id."):
+		return "css", "#" + seg[len("id."):]
+	case strings.HasPrefix(seg, "tag."):
+		return "css", seg[len("tag."):]
 	}
 	return "css", seg
 }
@@ -479,11 +492,88 @@ func (d *Doc) applySelector(kind string, cur []node, sel string) []node {
 			out = append(out, d.selectJSON(n, sel)...)
 		case "xpath":
 			out = append(out, d.selectXPath(n, sel)...)
+		case "text":
+			out = append(out, d.selectText(n, sel)...)
 		default:
 			out = append(out, d.selectCSS(n, sel)...)
 		}
 	}
 	return out
+}
+
+// selectText 实现 Legado 的 `text.下一页` 语法：按节点文本内容找元素。
+//
+// 两轮匹配，顺序很重要：
+//  1. 先只比「自身直接文本」（ownText），命中 <a>下一页</a> 这种最常见写法，
+//     不会误把包着它的外层 div 当成目标（否则取 @href 会拿到空值）；
+//  2. 都没有时才退到整体文本，并跳过「后代已经命中」的容器节点。
+func (d *Doc) selectText(n node, want string) []node {
+	if n.js {
+		return nil
+	}
+	want = strings.TrimSpace(want)
+	if want == "" {
+		return nil
+	}
+	root := n.h
+	if root == nil {
+		root = d.root
+	}
+	if root == nil {
+		return nil
+	}
+
+	var all []*html.Node
+	var collect func(*html.Node)
+	collect = func(x *html.Node) {
+		if x.Type == html.ElementNode {
+			all = append(all, x)
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			collect(c)
+		}
+	}
+	collect(root)
+
+	out := make([]node, 0, 4)
+	for _, x := range all {
+		if strings.Contains(CollapseSpace(ownText(x)), want) {
+			out = append(out, node{doc: d, h: x})
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	matched := make([]*html.Node, 0, 8)
+	for _, x := range all {
+		if strings.Contains(textOf(x), want) {
+			matched = append(matched, x)
+		}
+	}
+	for _, x := range matched {
+		inner := false
+		for _, y := range matched {
+			if y != x && isDescendant(x, y) {
+				inner = true
+				break
+			}
+		}
+		if !inner {
+			out = append(out, node{doc: d, h: x})
+		}
+	}
+	return out
+}
+
+// isDescendant 判断 child 是否在 parent 之下。
+func isDescendant(parent, child *html.Node) bool {
+	for p := child.Parent; p != nil; p = p.Parent {
+		if p == parent {
+			return true
+		}
+	}
+	return false
 }
 
 func lastGetterIndex(s string, kind string) int {

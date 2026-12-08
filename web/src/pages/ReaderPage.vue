@@ -26,6 +26,8 @@ const loadingToc = ref(true)
 const loadingChapter = ref(false)
 const errMsg = ref('')
 const chapterErr = ref('')
+// 服务端在某章抓不到后自动后跳时给的提示，比如「第 1 章正文为空，已跳到第 3 章」
+const skipNotice = ref('')
 
 const tocOpen = ref(false)
 const filter = ref('')
@@ -47,7 +49,7 @@ const filteredChapters = computed(() => {
   const list = toc.value?.chapters || []
   const q = filter.value.trim()
   if (!q) return list
-  return list.filter((c) => c.title.includes(q) || String(c.idx + 1) === q)
+  return list.filter((c) => c.title.includes(q) || String(c.idx) === q)
 })
 
 const currentTitle = computed(() => chapter.value?.title || toc.value?.title || titleHint || '阅读')
@@ -102,10 +104,14 @@ async function loadToc() {
   loadingToc.value = true
   errMsg.value = ''
   try {
-    const data = await fetchToc(sourceId, { url: bookUrl || undefined, bsid: bsHint || undefined })
+    const data = await fetchToc(sourceId, {
+      url: bookUrl || undefined,
+      bsid: bsHint || undefined,
+      title: titleHint || undefined
+    })
     toc.value = data
     shelfBookId.value = data.bookId
-    let start = 0
+    let start = 1
     // 已经在书架里的书：接着上次那章读
     try {
       const p = await getProgress(data.bookId)
@@ -113,7 +119,7 @@ async function loadToc() {
     } catch {
       /* 没进度就从第一章开始，不用当错误 */
     }
-    await openChapter(start)
+    await openChapter(start > 0 ? start : 1)
   } catch (e: any) {
     errMsg.value = e?.message || '拉取目录失败'
   } finally {
@@ -130,6 +136,7 @@ async function openChapter(idx: number) {
     const data = await fetchChapter(sourceId, toc.value.bookSourceId, idx)
     chapter.value = data
     activeIdx.value = data.idx
+    skipNotice.value = data.notice || ''
     await nextTick()
     if (scrollEl.value) scrollEl.value.scrollTop = 0
     scheduleProgress()
@@ -143,7 +150,7 @@ async function openChapter(idx: number) {
 }
 
 function go(idx: number) {
-  if (idx < 0) return
+  if (idx < 1) return
   void openChapter(idx)
 }
 
@@ -273,7 +280,7 @@ function back() {
             type="button"
             @click="openChapter(c.idx)"
           >
-            <span class="toc-idx num">{{ c.idx + 1 }}</span>
+            <span class="toc-idx num">{{ c.idx }}</span>
             <span class="toc-title">{{ c.title }}</span>
           </button>
           <div v-if="!filteredChapters.length" class="toc-hint">没有匹配的章节</div>
@@ -298,10 +305,15 @@ function back() {
             <header class="ch-head">
               <h1>{{ currentTitle }}</h1>
               <p class="ch-meta">
-                <span v-if="chapter" class="num">{{ chapter.idx + 1 }} / {{ chapter.total }}</span>
+                <span v-if="chapter" class="num">{{ chapter.idx }} / {{ chapter.total }}</span>
                 <span v-if="chapter?.cached" class="cached">本地缓存</span>
               </p>
             </header>
+
+            <div v-if="skipNotice" class="skip-note">
+              <span>{{ skipNotice }}</span>
+              <button class="note-x" type="button" @click="skipNotice = ''">知道了</button>
+            </div>
 
             <div v-if="chapterErr" class="state inline">
               <p>{{ chapterErr }}</p>
@@ -634,6 +646,32 @@ function back() {
 
 .state {
   padding: var(--sp-10) 0;
+}
+
+/* 跳章提示：低调但不能看不见，用户需要知道「这不是我点的那一章」 */
+.skip-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin: 0 0 var(--sp-6);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--r-8);
+  background: var(--surface-2);
+  font-size: var(--fz-body-s);
+  color: var(--ink-2);
+}
+
+.skip-note .note-x {
+  flex: none;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--warn);
+  font-size: var(--fz-body-s);
+  cursor: pointer;
 }
 
 .state.inline {

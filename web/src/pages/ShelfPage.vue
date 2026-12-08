@@ -51,7 +51,7 @@ async function drop(b: ShelfItem) {
 
 function pct(b: ShelfItem) {
   if (!b.chapterCount) return 0
-  return Math.min(100, Math.round(((b.chapterIdx + 1) / b.chapterCount) * 100))
+  return Math.min(100, Math.round((b.chapterIdx / b.chapterCount) * 100))
 }
 
 onMounted(() => void load())
@@ -103,7 +103,7 @@ onMounted(() => void load())
           <span class="src">{{ b.sourceName }}</span>
         </p>
         <p class="progress">
-          <span class="num">{{ b.chapterIdx + 1 }} / {{ b.chapterCount || '?' }} 章</span>
+          <span class="num">{{ b.chapterIdx }} / {{ b.chapterCount || '?' }} 章</span>
           <span v-if="b.latestChapter" class="latest">最新：{{ b.latestChapter }}</span>
         </p>
         <div class="bar"><i :style="{ width: pct(b) + '%' }" /></div>

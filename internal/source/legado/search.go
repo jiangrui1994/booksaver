@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -217,66 +218,182 @@ func cleanPromo(s string) string {
 	return s
 }
 
+const (
+	// 目录分页上限。正常站点目录最多十几页，给到 50 页是为了容纳「每页 20 章 × 1000 章」这类极端源。
+	maxTocPages = 50
+	// 单次目录抓取累计章节上限，纯粹防规则把整站链接当成章节。
+	maxTocChapters = 6000
+	// 一章正文被拆成多页时最多跟进这么多页。
+	maxContentPages = 12
+)
+
 // Toc 抓目录。只取章节名与链接，VIP/付费章节保持原样，由上层决定要不要跳过。
+//
+// 支持三种分页形态，按优先级尝试：
+//  1. ruleToc.nextTocUrl —— 常规做法，在当页求值得到下一页地址（可含 {{page}}）
+//  2. tocURL 自带 {{page}} —— 地址模板型，页码递增直到某页没有新章节
+//  3. 都不满足 —— 只抓一页（老行为）
 func (e *Engine) Toc(ctx context.Context, src *Source, tocURL string) ([]Chapter, error) {
 	rs := src.Rules[GroupToc]
 	listRule := strings.TrimSpace(rs["chapterList"])
 	if listRule == "" {
 		return nil, fmt.Errorf("缺少 ruleToc.chapterList")
 	}
-	body, finalURL, err := e.doURL(ctx, src, tocURL)
-	if err != nil {
-		return nil, err
-	}
-	doc := NewDoc(body)
-	doc.Base = finalURL
+	nextRule := strings.TrimSpace(rs["nextTocUrl"])
+	pageTemplate := strings.Contains(tocURL, "{{page}}") && nextRule == ""
 
-	nodes := doc.SelectNodes(listRule)
-	out := make([]Chapter, 0, len(nodes))
+	out := make([]Chapter, 0, 64)
 	seen := map[string]struct{}{}
-	for _, n := range nodes {
-		name := CollapseSpace(firstOf(doc.EvalOn([]node{n}, rs["chapterName"])))
-		link := ResolveURL(finalURL, firstOf(doc.EvalOn([]node{n}, rs["chapterUrl"])))
-		if name == "" {
-			name = CollapseSpace(firstOf(doc.EvalOn([]node{n}, "@text")))
+	visited := map[string]struct{}{}
+
+	cur := tocURL
+	for page := 1; page <= maxTocPages; page++ {
+		if cur == "" {
+			break
 		}
-		if name == "" {
+		// 页码模板型每轮地址不变，用「地址#页码」做去重键，否则第一轮就会误判成重复
+		visitKey := cur
+		if pageTemplate {
+			visitKey = cur + "#" + strconv.Itoa(page)
+		}
+		if _, dup := visited[visitKey]; dup {
+			break
+		}
+		visited[visitKey] = struct{}{}
+
+		body, finalURL, err := e.do(ctx, src, cur, "", page)
+		if err != nil {
+			// 第一页失败就是整条链路失败；后续页失败只丢这一页，已抓到的仍然返回
+			if page == 1 {
+				return nil, err
+			}
+			break
+		}
+		doc := NewDoc(body)
+		doc.Base = finalURL
+
+		added := 0
+		for _, n := range doc.SelectNodes(listRule) {
+			name := CollapseSpace(firstOf(doc.EvalOn([]node{n}, rs["chapterName"])))
+			link := ResolveURL(finalURL, firstOf(doc.EvalOn([]node{n}, rs["chapterUrl"])))
+			if name == "" {
+				name = CollapseSpace(firstOf(doc.EvalOn([]node{n}, "@text")))
+			}
+			if name == "" {
+				continue
+			}
+			if _, dup := seen[link]; dup && link != "" {
+				continue
+			}
+			if link != "" {
+				seen[link] = struct{}{}
+			}
+			out = append(out, Chapter{Name: name, URL: link})
+			added++
+		}
+
+		if len(out) >= maxTocChapters {
+			break
+		}
+
+		// 页码模板型：这一页没有新章节，说明已经翻完了
+		if pageTemplate {
+			if added == 0 {
+				break
+			}
+			cur = tocURL
 			continue
 		}
-		if _, dup := seen[link]; dup && link != "" {
-			continue
+
+		if nextRule == "" {
+			break
 		}
-		seen[link] = struct{}{}
-		out = append(out, Chapter{Name: name, URL: link})
+		next := strings.TrimSpace(firstOf(doc.Eval(nextRule)))
+		if next == "" {
+			break
+		}
+		next = expandVars(next, "", page+1, src.URL)
+		next = ResolveURL(finalURL, next)
+		if next == "" || next == cur || !isHTTPURL(next) {
+			break
+		}
+		cur = next
 	}
+
 	return out, nil
 }
 
+// isHTTPURL 挡住 javascript: / mailto: / "#" 这类伪下一页链接，避免无意义重试。
+func isHTTPURL(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://")
+}
+
 // Content 抓正文，统一成纯文本（保留段落换行）。
+// ruleContent.nextContentUrl 存在时按页追加，覆盖「一章被拆成多页」的站点。
 func (e *Engine) Content(ctx context.Context, src *Source, chapterURL string) (string, error) {
 	rs := src.Rules[GroupContent]
 	rule := strings.TrimSpace(rs["content"])
 	if rule == "" {
 		return "", fmt.Errorf("缺少 ruleContent.content")
 	}
-	body, finalURL, err := e.doURL(ctx, src, chapterURL)
-	if err != nil {
-		return "", err
-	}
-	doc := NewDoc(body)
-	doc.Base = finalURL
 
-	raw := strings.Join(doc.Eval(rule), "\n")
-	// replaceRegex 是对整段正文的二次清洗（Legado 的独立字段），同样按"删除匹配"处理
-	if rr := strings.TrimSpace(rs["replaceRegex"]); rr != "" {
-		if re := parseRegex(strings.TrimPrefix(rr, "##")); re != nil {
-			raw = re.apply(raw)
+	parts := make([]string, 0, 3)
+	cur := chapterURL
+	visited := map[string]struct{}{}
+	nextRule := strings.TrimSpace(rs["nextContentUrl"])
+
+	for page := 1; page <= maxContentPages; page++ {
+		if cur == "" {
+			break
 		}
+		if _, dup := visited[cur]; dup {
+			break
+		}
+		visited[cur] = struct{}{}
+
+		body, finalURL, err := e.do(ctx, src, cur, "", page)
+		if err != nil {
+			if page == 1 {
+				return "", err
+			}
+			break
+		}
+		doc := NewDoc(body)
+		doc.Base = finalURL
+
+		raw := strings.Join(doc.Eval(rule), "\n")
+		if page == 1 {
+			// replaceRegex 是对整段正文的二次清洗（Legado 的独立字段），同样按"删除匹配"处理
+			if rr := strings.TrimSpace(rs["replaceRegex"]); rr != "" {
+				if re := parseRegex(strings.TrimPrefix(rr, "##")); re != nil {
+					raw = re.apply(raw)
+				}
+			}
+		}
+		if strings.Contains(raw, "<") {
+			raw = TextFromHTML(raw)
+		}
+		if raw = strings.TrimSpace(raw); raw != "" {
+			parts = append(parts, raw)
+		}
+
+		if nextRule == "" {
+			break
+		}
+		next := strings.TrimSpace(firstOf(doc.Eval(nextRule)))
+		if next == "" {
+			break
+		}
+		next = expandVars(next, "", page+1, src.URL)
+		next = ResolveURL(finalURL, next)
+		if next == "" || next == cur || !isHTTPURL(next) {
+			break
+		}
+		cur = next
 	}
-	if strings.Contains(raw, "<") {
-		raw = TextFromHTML(raw)
-	}
-	return strings.TrimSpace(raw), nil
+
+	return strings.TrimSpace(strings.Join(parts, "\n")), nil
 }
 
 // ---------- HTTP ----------
