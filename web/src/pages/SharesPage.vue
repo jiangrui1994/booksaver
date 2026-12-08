@@ -221,13 +221,14 @@ function report(r: { channel: string; pages: number; posts: number; found: numbe
   return `@${r.channel}：${r.pages} 页 / ${r.posts} 帖，发现 ${r.found} 条，入库 ${r.imported} 条`
 }
 
-async function syncOne(c: TGChannel) {
+async function syncOne(c: TGChannel, full = false) {
   tgBusy.value = c.id
   tgError.value = ''
   tgNotice.value = ''
   try {
-    const r = await syncTGChannel(c.id)
-    tgNotice.value = report(r)
+    // 全量重抓固定翻 5 页：游标被老逻辑带偏过，要从最新往前多翻几页才捞得到
+    const r = await syncTGChannel(c.id, full ? 5 : 2, full)
+    tgNotice.value = (full ? '全量重抓：' : '') + report(r)
     await Promise.all([loadTG(), load()])
   } catch (e: any) {
     tgError.value = `@${c.channel} 同步失败：${e?.message || '未知错误'}`
@@ -342,6 +343,10 @@ onMounted(() => {
           <p class="r-sub">
             <span>{{ c.lastSyncAt ? '上次 ' + fmtTime(c.lastSyncAt) : '还没同步过' }}</span>
             <span v-if="c.lastFound">· 发现 {{ c.lastFound }} 条</span>
+            <!-- 同步成功但一条没抽到，多半是这个频道本身没有网盘链接 -->
+            <span v-else-if="c.lastStatus === 'ok'" class="st" title="同步成功了，但帖子里没有能识别的网盘链接">
+              没抽到链接</span
+            >
             <!-- 失败原因越长越该能看全：列表里只放一行，鼠标悬停给全文。 -->
             <span
               v-if="c.lastStatus"
@@ -356,6 +361,15 @@ onMounted(() => {
         <div class="r-acts">
           <button class="link" type="button" :disabled="tgBusy !== 0" @click="syncOne(c)">
             {{ tgBusy === c.id ? '同步中…' : '同步' }}
+          </button>
+          <button
+            class="link"
+            type="button"
+            :disabled="tgBusy !== 0"
+            title="忽略上次抓到的位置，从最新往回抓 5 页。抽取规则改过或上次没抽到链接时用它补齐"
+            @click="syncOne(c, true)"
+          >
+            {{ tgBusy === c.id ? '同步中…' : '全量重抓' }}
           </button>
           <button class="link danger" type="button" @click="removeChannel(c)">删除</button>
         </div>

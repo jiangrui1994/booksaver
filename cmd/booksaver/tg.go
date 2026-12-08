@@ -40,6 +40,8 @@ type tgFlags struct {
 	note     string
 	list     bool
 	dryRun   bool
+	// full 忽略游标从头抓：抽取规则改过之后，用它把被跳过的老帖子补回来
+	full bool
 }
 
 func runTGSync(args []string) int {
@@ -133,7 +135,7 @@ func runTGSync(args []string) int {
 			}
 			continue
 		}
-		rep, err := runner.Channel(ctx, ch, f.pages)
+		rep, err := runner.Channel(ctx, ch, f.pages, f.full)
 		printTGReport(rep)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "  失败:", err)
@@ -239,6 +241,8 @@ func parseTGArgs(args []string) (tgFlags, error) {
 			f.list = true
 		case a == "--dry-run":
 			f.dryRun = true
+		case a == "--full":
+			f.full = true
 		case a == "--pages":
 			if i+1 >= len(args) {
 				return f, fmt.Errorf("--pages 缺少值")

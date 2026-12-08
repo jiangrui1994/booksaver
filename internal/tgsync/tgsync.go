@@ -38,14 +38,22 @@ type Report struct {
 
 // Channel 抓一个频道、写库、更新游标。
 //
+// full=true 表示忽略游标从头抓：游标是「抓到哪条了」的水位线，一旦某次
+// 抽取逻辑出问题（比如链接藏在 <a href> 里、只抽纯文本抽到 0 条），水位线
+// 却照样前进，后面的同步就会把这些帖子永久跳过。所以要留一条「重抓」的路。
+//
 // 失败也要落状态：页面上「上次同步：失败」比什么都不显示有用得多，
 // 否则用户只会反复点按钮、看不出是网不通还是频道名错了。
-func (r *Runner) Channel(ctx context.Context, ch store.TGChannel, pages int) (Report, error) {
+func (r *Runner) Channel(ctx context.Context, ch store.TGChannel, pages int, full bool) (Report, error) {
 	rep := Report{Channel: ch.Channel}
+	since := ch.LastPostID
+	if full {
+		since = 0
+	}
 	res, err := tgsrc.Collect(ctx, r.Client, ch.Channel, tgsrc.Options{
 		Base:    r.Base,
 		Pages:   pages,
-		SinceID: ch.LastPostID,
+		SinceID: since,
 	})
 	rep.Title = res.Title
 	rep.Pages = res.Pages
@@ -56,7 +64,8 @@ func (r *Runner) Channel(ctx context.Context, ch store.TGChannel, pages int) (Re
 
 	if err != nil {
 		msg := Friendly(err)
-		_ = r.St.MarkTGSync(ctx, ch.ID, res.MaxID, "error: "+msg, 0)
+		// 失败不动游标：这一页没抓成，帖子还没被处理过
+		_ = r.St.MarkTGSync(ctx, ch.ID, ch.LastPostID, "error: "+msg, 0)
 		return rep, fmt.Errorf("%s", msg)
 	}
 
@@ -74,7 +83,7 @@ func (r *Runner) Channel(ctx context.Context, ch store.TGChannel, pages int) (Re
 		}
 		n, err := r.St.UpsertShares(ctx, items)
 		if err != nil {
-			_ = r.St.MarkTGSync(ctx, ch.ID, res.MaxID, "error: 写入分享库失败", 0)
+			_ = r.St.MarkTGSync(ctx, ch.ID, ch.LastPostID, "error: 写入分享库失败", 0)
 			return rep, fmt.Errorf("写入分享库失败：%w", err)
 		}
 		rep.Imported = n
@@ -84,7 +93,13 @@ func (r *Runner) Channel(ctx context.Context, ch store.TGChannel, pages int) (Re
 	if len(rep.Errors) > 0 {
 		status = "ok: 部分页失败（" + rep.Errors[0] + "）"
 	}
-	if err := r.St.MarkTGSync(ctx, ch.ID, rep.MaxID, status, rep.Found); err != nil {
+	// 抽到 0 条就别推进游标：宁可下次再抓一遍，也不能把这些帖子标成
+	// 「已经处理过」。抽取规则修好之后，老帖子还能被捞回来。
+	cursor := rep.MaxID
+	if rep.Found == 0 && rep.Posts > 0 && !full {
+		cursor = ch.LastPostID
+	}
+	if err := r.St.MarkTGSync(ctx, ch.ID, cursor, status, rep.Found); err != nil {
 		return rep, err
 	}
 	return rep, nil
@@ -99,7 +114,7 @@ func (r *Runner) All(ctx context.Context, pages int) []Report {
 	}
 	out := make([]Report, 0, len(chans))
 	for _, ch := range chans {
-		rep, err := r.Channel(ctx, ch, pages)
+		rep, err := r.Channel(ctx, ch, pages, false)
 		if err != nil {
 			rep.Errors = append(rep.Errors, err.Error())
 		}

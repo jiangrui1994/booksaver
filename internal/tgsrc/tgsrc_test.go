@@ -69,6 +69,56 @@ func TestParsePage(t *testing.T) {
 	}
 }
 
+// 真实频道的主形态：链接挂在 <a href> 上，可见文字只有「百度」「夸克」「阿里」。
+// 只抽正文纯文本会一条都抽不到 —— 这就是线上 last_found=0 的原因，必须有这条用例守着。
+const fixtureHrefPage = `<html><body>
+<div class="tgme_widget_message" data-post="panshare/7725">
+  <div class="tgme_widget_message_text" dir="auto">《找到你的为什么》<br/>🔽 <a href="https://pan.baidu.com/s/1R_GpHw8F4jZqoO-iKcuRHA?pwd=8888" target="_blank">百度</a> | <a href="https://pan.quark.cn/s/259365720118" target="_blank">夸克</a> | <a href="https://www.alipan.com/s/zk7UHmAVeJn" target="_blank">阿里</a><br/>作者：某作者</div>
+  <a class="tgme_widget_message_date" href="https://t.me/panshare/7725"><time datetime="2026-12-08T02:00:00+00:00">Dec 8</time></a>
+</div>
+</body></html>`
+
+func TestCollectReadsAnchorHrefs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(fixtureHrefPage))
+	}))
+	defer srv.Close()
+
+	c, err := Client("", 5e9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Collect(context.Background(), c, "panshare", Options{Base: srv.URL, Pages: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Links) != 3 {
+		t.Fatalf("三条按钮链接都该抽出来，实际 %d：%+v", len(res.Links), res.Links)
+	}
+	// 三个链接共用一个书名，不能各自退化成「分享 259365720118」
+	for _, l := range res.Links {
+		if l.Title != "找到你的为什么" {
+			t.Fatalf("标题应从正文首行取，实际 %q（%s）", l.Title, l.URL)
+		}
+	}
+	byDrive := map[string]Link{}
+	for _, l := range res.Links {
+		byDrive[l.DriveType] = l
+	}
+	if got := byDrive["baidu"].Passcode; got != "8888" {
+		t.Fatalf("百度链接的 ?pwd= 没抠出来：%q", got)
+	}
+	if got := byDrive["quark"].URL; got != "https://pan.quark.cn/s/259365720118" {
+		t.Fatalf("夸克链接清洗不对：%q", got)
+	}
+	// t.me 自己的链接不能混进来
+	for _, l := range res.Links {
+		if strings.Contains(l.URL, "t.me") {
+			t.Fatalf("把频道内部链接也收了：%s", l.URL)
+		}
+	}
+}
+
 func TestCollectWalksPages(t *testing.T) {
 	// 第一页 3 条（id 1024..1022）；带 before 的请求返回更早的一页，然后到底
 	var hits int

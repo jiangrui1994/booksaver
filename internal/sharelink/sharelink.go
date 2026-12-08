@@ -173,6 +173,17 @@ func CleanTitle(s string) string {
 	if s == "" {
 		return ""
 	}
+	// 频道里常见的排版是「标题：xxx [分类]」：前缀和尾部方括号都不是书名。
+	// 不剥的话，入库标题会变成「标题 真希望我20几岁就知道的人性诡计 [成功励志]」，
+	// 卡片上难看，和书源并卡时也更容易错位。
+	if strings.HasPrefix(s, "标题") {
+		s = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(s[len("标题"):]), "：: 　"))
+		if i := strings.LastIndex(s, "["); i > 0 && strings.HasSuffix(strings.TrimSpace(s), "]") {
+			if len([]rune(s[i:])) <= 12 { // 只认短的分类标签，别切掉书名里真正的方括号段
+				s = strings.TrimSpace(s[:i])
+			}
+		}
+	}
 	// 整行都是元信息（「作者：乌贼」「大小：120MB」），不是书名
 	for _, p := range []string{"作者", "大小", "简介", "格式", "标签", "分类"} {
 		if strings.HasPrefix(s, p) {

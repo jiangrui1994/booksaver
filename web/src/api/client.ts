@@ -803,9 +803,10 @@ export function deleteTGChannel(id: number) {
   return request<void>(`/api/v1/tg/channels/${id}`, { method: 'DELETE' })
 }
 
-/** 同步一个频道。最多翻 5 页，超时由服务端 60s 兜底 */
-export function syncTGChannel(id: number, pages = 2) {
-  return request<TGSyncReport>(`/api/v1/tg/channels/${id}/sync?pages=${pages}`, { method: 'POST' })
+/** 同步一个频道。最多翻 5 页，超时由服务端 60s 兜底；full=true 忽略游标从头抓 */
+export function syncTGChannel(id: number, pages = 2, full = false) {
+  const q = `pages=${pages}${full ? '&full=1' : ''}`
+  return request<TGSyncReport>(`/api/v1/tg/channels/${id}/sync?${q}`, { method: 'POST' })
 }
 
 export function syncAllTGChannels(pages = 1) {

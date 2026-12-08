@@ -142,6 +142,8 @@ func (s *Server) handleTGSync(w http.ResponseWriter, r *http.Request) {
 	if pages > 5 {
 		pages = 5
 	}
+	// full=1 忽略游标从头抓：抽取规则修好之后要靠它把老帖子捞回来
+	full := r.URL.Query().Get("full") == "1" || r.URL.Query().Get("full") == "true"
 
 	runner, err := s.tgRunner()
 	if err != nil {
@@ -152,7 +154,7 @@ func (s *Server) handleTGSync(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 
-	rep, err := runner.Channel(ctx, ch, pages)
+	rep, err := runner.Channel(ctx, ch, pages, full)
 	if err != nil {
 		status, code := tgErrToHTTP(err)
 		writeJSON(w, status, map[string]any{

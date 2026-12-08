@@ -117,6 +117,7 @@ const routes = {
   'tasks-missing': '/tasks',
   drives: '/drives',
   shares: '/shares',
+  'shares-tg': '/shares',
   'shares-edit': '/shares',
   settings: '/settings',
   'settings-users': '/settings',
@@ -292,6 +293,13 @@ for (const name of shots) {
       expression: "document.querySelector('.grid .col:nth-child(2) .card:last-child')?.scrollIntoView({block:'center'})"
     })
     await sleep(500)
+  }
+  // 分享库：滚到电报频道区，把「同步 / 全量重抓」这排按钮拍进来
+  if (key === 'shares-tg') {
+    await send('Runtime.evaluate', {
+      expression: "document.querySelector('.tg')?.scrollIntoView({ block: 'start' })"
+    })
+    await sleep(700)
   }
   // 分享库：点第一条的「编辑」，把内联编辑表单拍进来
   if (key === 'shares-edit') {

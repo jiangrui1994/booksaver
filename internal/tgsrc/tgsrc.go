@@ -73,6 +73,18 @@ type Post struct {
 	ID      int64
 	Date    time.Time
 	Text    string
+	// URLs 是正文里 <a href> 指向的网盘链接，已清洗成 /s/<id> 并抠出提取码。
+	//
+	// 真实频道几乎都把链接做成「百度 | 夸克 | 阿里」这样的按钮，可见文字里
+	// 根本没有 URL，只按 Text 抽会一条都抽不到 —— 这就是「同步显示成功、
+	// last_found 却是 0、库里一条没进」的原因。
+	URLs []PostLink
+}
+
+// PostLink 是按钮上的一个网盘链接。
+type PostLink struct {
+	URL      string
+	Passcode string
 }
 
 // Page 是一页（约 20 条）消息。
@@ -170,6 +182,7 @@ var (
 	selNotice    = cascadia.MustCompile(`.tgme_page_description, .tgme_page_extra`)
 	selTitleTag  = cascadia.MustCompile(`title`)
 	selTime      = cascadia.MustCompile(`time`)
+	selAnchor    = cascadia.MustCompile(`a`)
 	selTimeBlock = cascadia.MustCompile(`.tgme_widget_message_date`)
 )
 
@@ -205,13 +218,25 @@ func ParsePage(channel string, r io.Reader) (*Page, error) {
 		if n := cascadia.Query(m, selText); n != nil {
 			post.Text = strings.TrimSpace(textOf(n))
 		}
+		// 正文里的 <a href>：链接的真身在这儿，可见文字常常只是「夸克」两个字。
+		for _, a := range cascadia.QueryAll(m, selAnchor) {
+			href := strings.TrimSpace(attr(a, "href"))
+			if href == "" || sharelink.DriveOf(href) == "" {
+				continue
+			}
+			u, code := sharelink.Canonical(href)
+			if u == "" {
+				continue
+			}
+			post.URLs = append(post.URLs, PostLink{URL: u, Passcode: code})
+		}
 		if n := cascadia.Query(m, selTime); n != nil {
 			if dt := attr(n, "datetime"); dt != "" {
 				post.Date, _ = time.Parse(time.RFC3339, dt)
 			}
 		}
-		// 服务号消息、纯图片帖没有文字，直接跳过
-		if post.ID == 0 || post.Text == "" {
+		// 服务号消息直接跳过；纯图片帖只要按钮上有网盘链接就不能丢
+		if post.ID == 0 || (post.Text == "" && len(post.URLs) == 0) {
 			continue
 		}
 		p.Posts = append(p.Posts, post)
@@ -282,22 +307,32 @@ func Collect(ctx context.Context, c *http.Client, channel string, opt Options) (
 				continue
 			}
 			res.Posts++
-			for _, f := range sharelink.Extract(post.Text) {
-				if seen[f.URL] {
-					continue
+			note := fmt.Sprintf("TG @%s #%d", res.Channel, post.ID)
+			// 1) 正文里的裸链接（老形态，仍然有效）
+			textHits := sharelink.Extract(post.Text)
+			// 帖子里只要有一处抽出书名，就拿来给按钮链接当标题，
+			// 这样同一帖的「百度/夸克/阿里」不会各自退化成 link id
+			titleHint := ""
+			if len(textHits) > 0 {
+				titleHint = textHits[0].Title
+			}
+			if titleHint == "" {
+				titleHint = titleFromPostText(post.Text)
+			}
+			passHint := ""
+			for _, f := range textHits {
+				if passHint == "" {
+					passHint = f.Passcode
 				}
-				seen[f.URL] = true
-				title := f.Title
-				if title == "" {
-					title = sharelink.TitleFromURL(f.URL)
+				addLink(&res, seen, f.URL, f.Passcode, f.Title, note)
+			}
+			// 2) 按钮上的 href（真实频道主形态）
+			for _, l := range post.URLs {
+				code := l.Passcode
+				if code == "" {
+					code = passHint
 				}
-				res.Links = append(res.Links, Link{
-					Title:     title,
-					URL:       f.URL,
-					Passcode:  f.Passcode,
-					DriveType: f.DriveType,
-					Note:      fmt.Sprintf("TG @%s #%d", res.Channel, post.ID),
-				})
+				addLink(&res, seen, l.URL, code, titleHint, note)
 			}
 		}
 		if minID == 0 {
@@ -314,6 +349,67 @@ func Collect(ctx context.Context, c *http.Client, channel string, opt Options) (
 		before = minID
 	}
 	return res, nil
+}
+
+// addLink 把一条候选链接清洗后放进结果里，重复的直接吞掉。
+// 正文裸链接和按钮 href 走同一条路，避免两套判断各自漂移。
+func addLink(res *Result, seen map[string]bool, rawURL, passcode, title, note string) {
+	if strings.TrimSpace(rawURL) == "" {
+		return
+	}
+	u, code := sharelink.Canonical(rawURL)
+	if u == "" {
+		return
+	}
+	drive := sharelink.DriveOf(u)
+	if drive == "" {
+		return
+	}
+	if passcode == "" {
+		passcode = code
+	}
+	if seen[u] {
+		return
+	}
+	seen[u] = true
+	if title == "" {
+		title = sharelink.TitleFromURL(u)
+	}
+	res.Links = append(res.Links, Link{
+		Title:     title,
+		URL:       u,
+		Passcode:  passcode,
+		DriveType: drive,
+		Note:      note,
+	})
+}
+
+// 频道帖里这些词单独成行时只是「下载入口」的标签，不是书名。
+var labelWords = []string{"百度", "夸克", "阿里云盘", "阿里", "115", "迅雷", "网盘",
+	"下载", "链接", "提取码", "点击", "复制", "资源", "文档", "合集", "合集下载", "👇", "🔽"}
+
+// titleFromPostText 兜底猜书名：频道帖几乎都是「书名 \n 🔽 百度 | 夸克 | 阿里」，
+// 逐行跳过纯标签行，取第一行像书名的文字。
+func titleFromPostText(text string) string {
+	for _, ln := range strings.Split(text, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || isLabelLine(ln) {
+			continue
+		}
+		if t := sharelink.CleanTitle(ln); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func isLabelLine(ln string) bool {
+	s := ln
+	for _, w := range labelWords {
+		s = strings.ReplaceAll(s, w, "")
+	}
+	s = strings.TrimSpace(strings.Trim(s, " \t-—–|｜·.,，、:：/\\()（）[]【】<>《》"))
+	return len([]rune(s)) < 2
 }
 
 // truncate 按字符截断，别把多字节的汉字切一半。
