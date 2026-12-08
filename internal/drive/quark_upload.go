@@ -83,8 +83,17 @@ func (q *quark) uploadCall(ctx context.Context, method, path string, body any) (
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, nil, errf(CodeCookieExpired, "Cookie 已失效，请重新登录夸克网页版后复制新的 Cookie")
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		// 与 quark.call 保持同一口径：403 在夸克里更常是业务拒绝（风控、参数、
+		// 上传受限），不是登录态问题。一律翻成「Cookie 失效」会让人白换十次 Cookie。
+		var e uploadEnv
+		if json.Unmarshal(raw, &e) == nil && (e.Message != "" || e.Code != 0) {
+			return nil, nil, mapQuarkErr(e.Status, e.Code, e.Message, resp.StatusCode)
+		}
+		return nil, nil, errf(CodeUnknown, "夸克拒绝了上传请求（HTTP 403）：%s", snippet(raw))
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return nil, nil, errf(CodeRateLimited, "请求太频繁，被夸克限流了，等几分钟再试")
@@ -199,15 +208,18 @@ func (q *quark) ossObjectURL(pre upPre, query string) string {
 
 func (q *quark) putPart(ctx context.Context, pre upPre, mime string, partNumber int, part []byte) (string, error) {
 	date := time.Now().UTC().Format(http.TimeFormat)
-	meta := fmt.Sprintf("PUT\n%s\n%s\nx-oss-date:%s\nx-oss-user-agent:%s\n/%s/%s?partNumber=%d&uploadId=%s",
-		mime, date, date, ossUserAgent, pre.Bucket, pre.ObjKey, partNumber, pre.UploadID)
+	md5b64 := base64.StdEncoding.EncodeToString(md5Sum(part))
+	// auth_meta 是 OSS V1 签名的「待签字符串」，行序不能改：
+	// 方法 → Content-MD5 → Content-Type → Date → x-oss-* 头（字典序）→ 资源。
+	// 这里 PUT 带了 Content-MD5 头，签名串第二行就必须是这个 base64，留空会 SignatureDoesNotMatch。
+	meta := fmt.Sprintf("PUT\n%s\n%s\n%s\nx-oss-date:%s\nx-oss-user-agent:%s\n/%s/%s?partNumber=%d&uploadId=%s",
+		md5b64, mime, date, date, ossUserAgent, pre.Bucket, pre.ObjKey, partNumber, pre.UploadID)
 	authKey, err := q.ossAuth(ctx, pre.TaskID, pre.AuthInfo, meta)
 	if err != nil {
 		return "", err
 	}
 
 	u := q.ossObjectURL(pre, fmt.Sprintf("partNumber=%d&uploadId=%s", partNumber, url.QueryEscape(pre.UploadID)))
-	md5b64 := base64.StdEncoding.EncodeToString(md5Sum(part))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(part))
 	if err != nil {
 		return "", errf(CodeUnknown, "构造分片请求失败：%v", err)
@@ -257,8 +269,8 @@ func (q *quark) commitParts(ctx context.Context, pre upPre, etags []string) erro
 	cbB64 := base64.StdEncoding.EncodeToString([]byte(cb))
 
 	date := time.Now().UTC().Format(http.TimeFormat)
-	meta := fmt.Sprintf("POST\n%s\napplication/xml\nx-oss-callback:%s\nx-oss-date:%s\nx-oss-user-agent:%s\n/%s/%s?uploadId=%s",
-		contentMD5, cbB64, date, ossUserAgent, pre.Bucket, pre.ObjKey, pre.UploadID)
+	meta := fmt.Sprintf("POST\n%s\napplication/xml\n%s\nx-oss-callback:%s\nx-oss-date:%s\nx-oss-user-agent:%s\n/%s/%s?uploadId=%s",
+		contentMD5, date, cbB64, date, ossUserAgent, pre.Bucket, pre.ObjKey, pre.UploadID)
 	authKey, err := q.ossAuth(ctx, pre.TaskID, pre.AuthInfo, meta)
 	if err != nil {
 		return err

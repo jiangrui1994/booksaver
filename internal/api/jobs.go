@@ -284,13 +284,14 @@ func (s *Server) handleJobRetry(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, r, http.StatusNotFound, "FILE_MISSING", "产物文件已被清理，先在导出任务上点「再导一次」")
 			return
 		}
-		d, err := s.st.GetDrive(r.Context(), claims.UserID, up.DriveID)
+		d, usable, err := s.driveReady(r.Context(), claims.UserID, up.DriveID)
 		if err != nil {
 			writeErr(w, r, http.StatusBadRequest, "NO_DRIVE", "这个网盘账号已经不在了，重新选一个")
 			return
 		}
 		// 这里是「重试」最常见的一道坎：Cookie 真的失效了，再重两遍也只会再失败两遍。
-		if d.Status == "expired" {
+		// 但 status 可能是上一次失败误标下来的，所以不是直接拒，而是先复核一次。
+		if !usable {
 			writeErr(w, r, http.StatusConflict, "COOKIE_EXPIRED", "这个网盘账号的 Cookie 已失效，先去「网盘」页重新绑定")
 			return
 		}

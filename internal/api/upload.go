@@ -72,7 +72,7 @@ func (s *Server) handleExportUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, "NO_DRIVE", "先选一个网盘账号")
 		return
 	}
-	d, err := s.st.GetDrive(r.Context(), claims.UserID, in.DriveID)
+	d, usable, err := s.driveReady(r.Context(), claims.UserID, in.DriveID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, r, http.StatusBadRequest, "NO_DRIVE", "先绑定一个网盘账号")
 		return
@@ -81,7 +81,7 @@ func (s *Server) handleExportUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取网盘账号失败")
 		return
 	}
-	if d.Status == "expired" {
+	if !usable {
 		writeErr(w, r, http.StatusConflict, "COOKIE_EXPIRED", "这个网盘账号的 Cookie 已失效，请重新绑定")
 		return
 	}
@@ -169,8 +169,10 @@ func (s *Server) runUpload(jobID, userID int64, d store.DriveRow, dir, path, fil
 		return e
 	})
 	if err != nil {
-		if codeOf(err) == drive.CodeCookieExpired {
-			_ = s.st.TouchDrive(ctx, d.ID, d.Nickname, d.QuotaUsed, d.QuotaTotal, "expired")
+		// 与转存同一套判断：单次 401/403 不足以说明 Cookie 失效，先复核账号接口。
+		if codeOf(err) == drive.CodeCookieExpired && !s.reallyExpired(ctx, p, d) {
+			fail("UPSTREAM_REJECTED", "夸克拒绝了这次上传（"+shortMsg(err.Error())+"），但账号本身仍然可用。过一会儿再点「再上传一次」。")
+			return
 		}
 		fail(codeOf(err), err.Error())
 		return

@@ -378,6 +378,13 @@ func (s *Server) runTransfer(jobID, userID int64, in TransferPayload) {
 		return e
 	})
 	if err != nil {
+		// 单次请求被判「Cookie 失效」时先复核一次，别急着把账号标成失效：
+		// 夸克有些接口 401 而会员接口还能读（会话令牌抖动 / 风控），直接标记会让
+		// 用户遇到「任务说失效、去网盘页点体检又正常」这种自相矛盾。
+		if codeOf(err) == drive.CodeCookieExpired && !s.reallyExpired(ctx, p, d) {
+			fail("UPSTREAM_REJECTED", "夸克拒绝了这次转存（"+shortMsg(err.Error())+"），但账号本身仍然可用。过一会儿再点「再转存一次」。")
+			return
+		}
 		fail(codeOf(err), err.Error())
 		return
 	}
@@ -412,6 +419,60 @@ func (s *Server) runTransfer(jobID, userID int64, in TransferPayload) {
 	_ = s.st.UpdateJobResult(ctx, jobID, result)
 	_ = s.st.UpdateJob(ctx, jobID, "done", 100, "", "")
 	slog.Info("转存完成", "job", jobID, "drive", d.Type, "files", saved, "dir", in.ToDir)
+}
+
+// driveReady 取出账号，并确认它此刻真能用。status 说 expired 时不直接拒绝，
+// 而是拿账号接口现场复核一次：能读通就说明 Cookie 还有效（多半是上一次失败被误标），
+// 改回 ok 并放行；复核也失败才算真失效。目的只有一个——「体检显示正常、一点上传
+// 又报 Cookie 失效」这种自相矛盾不能再出现，否则用户不知道该信哪一块界面。
+// 返回 false 时调用方应报 COOKIE_EXPIRED。
+func (s *Server) driveReady(ctx context.Context, userID, driveID int64) (store.DriveRow, bool, error) {
+	d, err := s.st.GetDrive(ctx, userID, driveID)
+	if err != nil {
+		return d, false, err
+	}
+	if d.Status != "expired" {
+		return d, true, nil
+	}
+	cookie, err := drive.Open(s.cfg.Secret, d.CookieEnc)
+	if err != nil {
+		return d, false, nil
+	}
+	p, err := drive.New(d.Type, cookie, s.driveOpts())
+	if err != nil {
+		return d, false, nil
+	}
+	if _, err := p.Check(ctx); err != nil {
+		return d, false, nil
+	}
+	_ = s.st.TouchDrive(ctx, d.ID, d.Nickname, d.QuotaUsed, d.QuotaTotal, "ok")
+	d.Status = "ok"
+	slog.Info("网盘账号失效标记自愈", "drive", d.ID, "type", d.Type)
+	return d, true, nil
+}
+
+// shortMsg 把上游错误压成一句能塞进任务行的短话：保留原始原因的前 60 个字符，
+// 否则「夸克拒绝了这次请求」这种话用户没法自己判断该重试还是该换 Cookie。
+func shortMsg(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) > 60 {
+		return string(r[:60]) + "…"
+	}
+	return s
+}
+
+// reallyExpired 用「账号信息接口」复核一次：能读出会员信息，就说明 Cookie 还能用，
+// 单次请求的 401/403 只是这一次被拒（会话令牌抖动、风控、接口限制）。
+// 只有复核也失败，才把账号标成 expired —— 否则「任务中心说失效、网盘页体检又正常」
+// 会一直自相矛盾，用户永远不知道该信哪个。
+func (s *Server) reallyExpired(ctx context.Context, p drive.Provider, d store.DriveRow) bool {
+	if _, err := p.Check(ctx); err != nil {
+		_ = s.st.TouchDrive(ctx, d.ID, d.Nickname, d.QuotaUsed, d.QuotaTotal, "expired")
+		return true
+	}
+	_ = s.st.TouchDrive(ctx, d.ID, d.Nickname, d.QuotaUsed, d.QuotaTotal, "ok")
+	return false
 }
 
 func codeOf(err error) string {
