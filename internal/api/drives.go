@@ -161,6 +161,85 @@ func (s *Server) handleDriveDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// handleDriveDirs 列出某个网盘目录下的子目录，给转存弹窗的「选目录」用。
+//
+// 路径还没建时故意返回 200 + exists:false，而不是 4xx：对用户来说
+// 「这个目录还没有」是准备转存时的正常状态（转存会自动建），不是错误。
+func (s *Server) handleDriveDirs(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	d, err := s.st.GetDrive(r.Context(), claims.UserID, id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "网盘账号不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取网盘账号失败")
+		return
+	}
+	cookie, err := drive.Open(s.cfg.Secret, d.CookieEnc)
+	if err != nil {
+		writeErr(w, r, http.StatusConflict, "COOKIE_UNREADABLE", err.Error())
+		return
+	}
+	p, err := drive.New(d.Type, cookie, s.driveOpts())
+	if err != nil {
+		writeDriveErr(w, r, err)
+		return
+	}
+
+	path := cleanDrivePath(r.URL.Query().Get("path"))
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	var dirs []drive.DirEntry
+	err = drive.GuardFor(d.ID, 0).Do(ctx, func(c context.Context) error {
+		var e error
+		dirs, e = p.ListDirs(c, path)
+		return e
+	})
+	if err != nil {
+		if codeOf(err) == drive.CodeDirNotFound {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"path": path, "parent": parentDir(path), "dirs": []drive.DirEntry{}, "exists": false,
+			})
+			return
+		}
+		writeDriveErr(w, r, err)
+		return
+	}
+	if dirs == nil {
+		dirs = []drive.DirEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path": path, "parent": parentDir(path), "dirs": dirs, "exists": true,
+	})
+}
+
+// cleanDrivePath 去掉首尾斜杠、合并重复斜杠，顺手把 Windows 反斜杠当分隔符。
+func cleanDrivePath(p string) string {
+	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	segs := make([]string, 0, 8)
+	for _, s := range strings.Split(p, "/") {
+		s = strings.TrimSpace(s)
+		if s == "" || s == "." || s == ".." {
+			continue
+		}
+		segs = append(segs, s)
+	}
+	return strings.Join(segs, "/")
+}
+
+func parentDir(p string) string {
+	if p == "" {
+		return ""
+	}
+	if i := strings.LastIndex(p, "/"); i >= 0 {
+		return p[:i]
+	}
+	return ""
+}
+
 // TransferPayload 是转存任务的入参。FIDs 为空代表「分享里有什么就转什么」。
 type TransferPayload struct {
 	DriveID  int64    `json:"driveId"`
@@ -244,10 +323,8 @@ func (s *Server) handleTransferCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusConflict, "COOKIE_EXPIRED", "这个网盘账号的 Cookie 已失效，请重新绑定")
 		return
 	}
-	in.ToDir = strings.TrimSpace(in.ToDir)
-	if in.ToDir == "" {
-		in.ToDir = "BookSaver"
-	}
+	in.ToDir = cleanDrivePath(in.ToDir)
+	// 空 = 网盘根目录。以前这里强制塞 BookSaver，用户「选根目录」的意图会被悄悄改掉。
 
 	jobID, err := s.st.CreateJob(r.Context(), store.JobTypeTransfer, claims.UserID, in)
 	if err != nil {

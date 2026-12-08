@@ -187,6 +187,84 @@ func applyTitleHint(resp *tocResponse, r *http.Request) {
 	}
 }
 
+// bookErr 带 HTTP 语义。ensureBookRecord 会被「搜索页直接下载」这类新入口复用，
+// 调用方需要在写响应前就知道该回 400 还是 502，所以错误里带状态码。
+type bookErr struct {
+	status int
+	code   string
+	msg    string
+}
+
+func (e *bookErr) Error() string { return e.msg }
+
+func bookErrOf(status int, code, msg string) error {
+	return &bookErr{status: status, code: code, msg: msg}
+}
+
+// ensureBookRecord 保证 (sourceID, bookURL) 这本书在库里有目录记录，返回可用的 ref。
+//
+// 阅读页走 handleTOC 时本来就会建档，但从搜索结果直接点「下载」不该强迫用户
+// 先打开一次阅读页——这条路径在这里补齐同样的动作：抓详情 → 抓目录 → 落库。
+func (s *Server) ensureBookRecord(ctx context.Context, sourceID int64, bookURL, titleHint, authorHint string) (store.BookSourceRef, error) {
+	var zero store.BookSourceRef
+	bookURL = strings.TrimSpace(bookURL)
+	if bookURL == "" {
+		return zero, bookErrOf(http.StatusBadRequest, "NO_BOOK_URL", "这条来源没有给出书籍详情页地址")
+	}
+
+	// 已经有了就直出：重复抓一遍目录会白白打一次源站
+	if bsID, _, err := s.st.LookupBookSource(ctx, sourceID, bookURL); err == nil && bsID > 0 {
+		if ref, err := s.st.GetBookSourceRef(ctx, bsID); err == nil && ref.ChapterCount > 0 {
+			return ref, nil
+		}
+	}
+
+	_, _, config, err := s.st.GetSourceConfig(ctx, sourceID)
+	if errors.Is(err, store.ErrNotFound) {
+		return zero, bookErrOf(http.StatusNotFound, "NOT_FOUND", "书源不存在")
+	}
+	if err != nil {
+		return zero, bookErrOf(http.StatusInternalServerError, "DB_ERROR", "读取书源失败")
+	}
+	src, perr := legado.ParseEntry(json.RawMessage(config))
+	if perr != nil {
+		return zero, bookErrOf(http.StatusBadRequest, "BAD_SOURCE", "书源配置无法解析："+perr.Error())
+	}
+
+	engine := s.engine()
+	detail, err := engine.BookInfo(ctx, &src, bookURL)
+	if err != nil {
+		return zero, bookErrOf(http.StatusBadGateway, "FETCH_FAILED", "打开书籍页失败："+err.Error())
+	}
+	chapters, err := engine.Toc(ctx, &src, detail.TocURL)
+	if err != nil {
+		return zero, bookErrOf(http.StatusBadGateway, "TOC_FAILED", "读取目录失败："+err.Error())
+	}
+	if len(chapters) == 0 {
+		return zero, bookErrOf(http.StatusBadGateway, "TOC_EMPTY", "目录是空的，通常是站点改版导致目录规则失配")
+	}
+	if len(chapters) > maxChapters {
+		chapters = chapters[:maxChapters]
+	}
+
+	title := firstNonEmpty(detail.Name, titleHint, "未命名")
+	author := firstNonEmpty(detail.Author, authorHint)
+	bsID, _, err := s.st.UpsertBookSource(ctx, sourceID, bookURL, title, author,
+		detail.CoverURL, detail.Intro, detail.LastChapter, len(chapters))
+	if err != nil {
+		return zero, bookErrOf(http.StatusInternalServerError, "DB_ERROR", "写入书籍记录失败")
+	}
+
+	rows := make([]store.ChapterRow, 0, len(chapters))
+	for i, ch := range chapters {
+		rows = append(rows, store.ChapterRow{Idx: i + 1, Title: ch.Name, URL: ch.URL})
+	}
+	if err := s.st.SaveChapters(ctx, bsID, rows); err != nil {
+		return zero, bookErrOf(http.StatusInternalServerError, "DB_ERROR", "写入目录失败")
+	}
+	return s.st.GetBookSourceRef(ctx, bsID)
+}
+
 func (s *Server) loadCachedTOC(ctx context.Context, bsID int64) (tocResponse, bool) {
 	ref, err := s.st.GetBookSourceRef(ctx, bsID)
 	if err != nil {

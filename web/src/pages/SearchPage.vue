@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import BookCard from '../components/BookCard.vue'
 import TransferDialog from '../components/TransferDialog.vue'
-import { searchStream, type SearchBook, type SearchEvent, ApiError } from '../api/client'
+import { searchStream, createExportFromSource, type SearchBook, type SearchEvent, ApiError } from '../api/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -92,14 +92,61 @@ const tabEmptyText = computed(() => {
 
 const hotWords = ['诡秘之主', '三体', '大奉打更人', '凡人修仙传', '道诡异仙', '剑来']
 
+/**
+ * 能开读的来源：必须同时有 sourceId 与 bookUrl。
+ * 少一个都开不了——书源规则大多拿 bookUrl 打不开详情页，空地址点进去只会白屏。
+ */
+function readableOf(b: SearchBook) {
+  return (b.sources ?? []).find((s) => s.sourceId > 0 && !!s.bookUrl)
+}
+
+function canRead(b: SearchBook) {
+  return !!readableOf(b)
+}
+
+/** 按钮为什么灰：把原因写在 title 上，用户鼠标一停就知道，而不是点了没反应 */
+function readHint(b: SearchBook) {
+  if (canRead(b)) return ''
+  if (hasShare(b)) return '这条只有网盘分享，没有能在线阅读的书源'
+  return '这条来源没返回书籍详情页地址，点开也是空白，先换个来源'
+}
+
 /** 聚合结果里挑第一个带详情页地址的来源开读；换源留到阅读页里做 */
 function openBook(book: SearchBook) {
-  const hit = (book.sources || []).find((s) => s.bookUrl && s.sourceId)
+  const hit = readableOf(book)
   if (!hit) return
   router.push({
     name: 'reader',
     query: { source: String(hit.sourceId), url: hit.bookUrl, title: book.title }
   })
+}
+
+/* 搜索页直接下单导出：后台抓完章节就能在任务中心下载，不用先点进阅读页 */
+const dlBusy = ref('')
+const dlMsg = ref('')
+const dlJobId = ref(0)
+
+async function download(b: SearchBook, format: 'txt' | 'epub') {
+  const hit = readableOf(b)
+  if (!hit) return
+  dlBusy.value = b.key + ':' + format
+  dlMsg.value = ''
+  dlJobId.value = 0
+  try {
+    const job = await createExportFromSource({
+      sourceId: hit.sourceId,
+      bookUrl: hit.bookUrl || '',
+      title: b.title,
+      author: b.author,
+      format
+    })
+    dlJobId.value = job.jobId
+    dlMsg.value = `《${b.title}》${format.toUpperCase()} 已开始导出（任务 #${job.jobId}），章节正在后台抓取。`
+  } catch (e: any) {
+    dlMsg.value = `《${b.title}》导出失败：${e?.message || '未知错误'}`
+  } finally {
+    dlBusy.value = ''
+  }
 }
 
 async function run(keyword?: string) {
@@ -318,10 +365,42 @@ watch(
       <AppButton size="sm" @click="tab = 'all'">看全部 {{ books.length }} 本</AppButton>
     </div>
 
+    <div v-if="dlMsg" class="dlmsg">
+      <span>{{ dlMsg }}</span>
+      <RouterLink v-if="dlJobId" to="/tasks" class="dlmsg-link">去任务中心查看</RouterLink>
+      <button class="dlmsg-x" type="button" @click="dlMsg = ''">✕</button>
+    </div>
+
     <div class="list">
       <BookCard v-for="b in visibleBooks" :key="b.key" :book="b">
         <template #actions>
-          <AppButton variant="primary" size="sm" @click="openBook(b)">在线阅读</AppButton>
+          <AppButton
+            variant="primary"
+            size="sm"
+            :disabled="!canRead(b)"
+            :title="readHint(b)"
+            @click="openBook(b)"
+          >
+            在线阅读
+          </AppButton>
+          <div class="dl-row">
+            <AppButton
+              size="sm"
+              :disabled="!canRead(b)"
+              :title="canRead(b) ? '导出 TXT 并下载' : readHint(b)"
+              @click="download(b, 'txt')"
+            >
+              {{ dlBusy === b.key + ':txt' ? '提交中…' : 'TXT' }}
+            </AppButton>
+            <AppButton
+              size="sm"
+              :disabled="!canRead(b)"
+              :title="canRead(b) ? '导出 EPUB 并下载' : readHint(b)"
+              @click="download(b, 'epub')"
+            >
+              {{ dlBusy === b.key + ':epub' ? '提交中…' : 'EPUB' }}
+            </AppButton>
+          </div>
           <AppButton
             size="sm"
             :disabled="!b.shareUrl"
@@ -602,5 +681,43 @@ watch(
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+}
+
+.dl-row {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.dlmsg {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 0 0 var(--sp-3);
+  padding: 9px var(--sp-3);
+  background: var(--surface-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-6);
+  font-size: var(--fz-body-s);
+  color: var(--ink-2);
+}
+
+.dlmsg span {
+  flex: 1;
+  min-width: 0;
+}
+
+.dlmsg-link {
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.dlmsg-x {
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 2px;
 }
 </style>

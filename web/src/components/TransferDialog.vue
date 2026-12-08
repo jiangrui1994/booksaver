@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   createTransfer,
   fetchTransfer,
+  listDriveDirs,
   listDrives,
   previewTransfer,
   type DriveAccount,
+  type DriveDir,
   type ShareItem,
   type TransferJob
 } from '../api/client'
@@ -27,6 +29,16 @@ const locked = computed(() => !!props.shareUrl)
 const preview = ref<{ title: string; total: number; items: ShareItem[] } | null>(null)
 const picked = ref<string[]>([])
 const previewing = ref(false)
+
+/* 目录选择：toDir 是最终要存到的地方，dirPath 是正在浏览的位置。
+   浏览到哪就把 toDir 设成哪——「点进去」本身就是选择，不用再点一次确认。 */
+const browseOpen = ref(false)
+const browsing = ref(false)
+const dirs = ref<DriveDir[]>([])
+const dirPath = ref('')
+const dirParent = ref('')
+const dirExists = ref(true)
+const dirErr = ref('')
 
 const job = ref<TransferJob | null>(null)
 const submitting = ref(false)
@@ -121,7 +133,7 @@ async function start() {
       driveId: d.id,
       shareUrl: shareUrl.value.trim(),
       passcode: passcode.value.trim(),
-      toDir: toDir.value.trim() || 'BookSaver',
+      toDir: cleanPath(toDir.value),
       fids: preview.value ? picked.value : []
     })
     job.value = { jobId: r.jobId, status: 'queued', progress: 0 }
@@ -146,6 +158,70 @@ function goDrives() {
   emit('close')
   void router.push('/drives')
 }
+
+/* cleanPath 与后端同一套口径：去首尾斜杠、合并重复分隔符、反斜杠当分隔符 */
+function cleanPath(p: string) {
+  return (p || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '.' && s !== '..')
+    .join('/')
+}
+
+async function loadDirs() {
+  const d = current.value
+  if (!d) return
+  browsing.value = true
+  dirErr.value = ''
+  try {
+    const r = await listDriveDirs(d.id, dirPath.value)
+    dirs.value = r.dirs || []
+    dirParent.value = r.parent || ''
+    dirExists.value = r.exists !== false
+  } catch (e: any) {
+    dirs.value = []
+    dirExists.value = false
+    dirErr.value = e?.message || '读取网盘目录失败'
+  } finally {
+    browsing.value = false
+  }
+}
+
+function joinDir(parent: string, name: string) {
+  return cleanPath(parent ? parent + '/' + name : name)
+}
+
+async function toggleBrowse() {
+  if (browseOpen.value) {
+    browseOpen.value = false
+    return
+  }
+  browseOpen.value = true
+  dirPath.value = cleanPath(toDir.value)
+  await loadDirs()
+}
+
+async function enterDir(name: string) {
+  dirPath.value = joinDir(dirPath.value, name)
+  toDir.value = dirPath.value
+  await loadDirs()
+}
+
+async function goUpDir() {
+  dirPath.value = dirParent.value
+  toDir.value = dirPath.value
+  await loadDirs()
+}
+
+function useCurrentDir() {
+  toDir.value = dirPath.value
+  browseOpen.value = false
+}
+
+watch(driveId, () => {
+  if (browseOpen.value) void loadDirs()
+})
 
 function gotoTasks() {
   emit('close')
@@ -209,15 +285,46 @@ onBeforeUnmount(stopPolling)
         没有现成的网盘分享可转；要转别人的分享，去「网盘」页粘贴链接。
       </p>
 
-      <div class="two">
-        <label class="f">
-          <span>提取码</span>
-          <input v-model="passcode" type="text" maxlength="8" placeholder="没有就留空" />
-        </label>
-        <label class="f">
-          <span>存到目录</span>
-          <input v-model="toDir" type="text" placeholder="BookSaver" />
-        </label>
+      <label class="f">
+        <span>提取码</span>
+        <input v-model="passcode" type="text" maxlength="8" placeholder="没有就留空" />
+      </label>
+
+      <label class="f">
+        <span>存到目录</span>
+        <div class="dirrow">
+          <input v-model="toDir" type="text" placeholder="留空就是网盘根目录" />
+          <button class="pick" type="button" @click="toggleBrowse">
+            {{ browseOpen ? '收起' : '选择目录' }}
+          </button>
+        </div>
+      </label>
+      <p class="tip sm">留空 = 网盘根目录；写成 <code>BookSaver/书名</code> 也可以，缺的层级转存时会自动建。</p>
+
+      <div v-if="browseOpen" class="browse">
+        <div class="browse-head">
+          <button class="link" type="button" :disabled="!dirParent" @click="goUpDir">↑ 上一级</button>
+          <span class="crumb">{{ dirPath || '根目录' }}</span>
+        </div>
+        <p v-if="browsing" class="tip sm">正在读取网盘目录…</p>
+        <p v-else-if="dirErr" class="err">{{ dirErr }}</p>
+        <p v-else-if="!dirExists" class="tip sm">这个目录还没建，转存时会自动创建。</p>
+        <p v-else-if="!dirs.length" class="tip sm">这个目录下还没有子文件夹。</p>
+        <div v-else class="chips">
+          <button
+            v-for="d in dirs"
+            :key="d.fid"
+            class="chip"
+            type="button"
+            :title="joinDir(dirPath, d.name)"
+            @click="enterDir(d.name)"
+          >
+            📁 {{ d.name }}
+          </button>
+        </div>
+        <div class="acts-row">
+          <button class="mini" type="button" @click="useCurrentDir">用当前目录</button>
+        </div>
       </div>
 
       <p v-if="!usable.length" class="err">当前账号 Cookie 已失效，先去「网盘」页重新绑定。</p>
@@ -260,7 +367,7 @@ onBeforeUnmount(stopPolling)
         <template v-if="job.status === 'queued'">排队中…</template>
         <template v-else-if="job.status === 'running'">正在转存 {{ job.progress || 0 }}%（可以关掉窗口）</template>
         <template v-else-if="done">
-          已转存 {{ job.result?.files || 0 }} 个文件到「{{ job.result?.toDir || toDir }}」
+          已转存 {{ job.result?.files || 0 }} 个文件到「{{ job.result?.toDir || toDir || '网盘根目录' }}」
         </template>
         <template v-else>失败：{{ job.error }}</template>
       </p>
@@ -374,6 +481,82 @@ onBeforeUnmount(stopPolling)
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--sp-3);
+}
+
+.dirrow {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.dirrow input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pick {
+  flex: 0 0 auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: var(--fz-caption);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.browse {
+  margin: 0 0 var(--sp-3);
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-6);
+  background: var(--surface-2);
+}
+
+.browse-head {
+  display: flex;
+  gap: var(--sp-3);
+  align-items: center;
+  margin-bottom: var(--sp-2);
+}
+
+.crumb {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.chip {
+  max-width: 100%;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: var(--fz-caption);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .acts-row {

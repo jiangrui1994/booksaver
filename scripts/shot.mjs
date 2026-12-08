@@ -96,13 +96,15 @@ if (token) {
 
 const routes = {
   home: '/',
-  search: '/?q=' + encodeURIComponent('诡秘之主'),
-  'search-share': '/?q=' + encodeURIComponent('诡秘之主'),
-  'search-tg': '/?q=' + encodeURIComponent('诡秘之主'),
-  'search-back': '/?q=' + encodeURIComponent('诡秘之主'),
-  'transfer-dialog': '/?q=' + encodeURIComponent('诡秘之主'),
-  'transfer-preview': '/?q=' + encodeURIComponent('诡秘之主'),
-  'transfer-done': '/?q=' + encodeURIComponent('诡秘之主'),
+  'search-fixme': '/',
+  search: '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'search-share': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'search-tg': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'search-back': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'transfer-dialog': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'transfer-dirs': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'transfer-preview': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'transfer-done': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
   sources: '/sources',
   'source-debug': '/sources?debug=' + (process.env.SHOT_DEBUG_ID || '1213'),
   shelf: '/shelf',
@@ -138,7 +140,7 @@ const routes = {
 }
 
 // 搜索页真的会并发打真实站点，要等流式结果落定
-const waits = { search: 14000, 'search-share': 14000, 'search-tg': 14000, 'search-back': 14000, 'transfer-dialog': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
+const waits = { search: 14000, 'search-share': 14000, 'search-tg': 14000, 'search-back': 14000, 'transfer-dialog': 14000, 'transfer-dirs': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
 
 for (const name of shots) {
   const key = name.replace(/\.png$/, '').replace(/^app-/, '')
@@ -201,11 +203,26 @@ for (const name of shots) {
     await sleep(2200)
   }
   // 搜索结果卡上的「转存网盘」应该弹出转存面板（以前是个死按钮）
-  if (key === 'transfer-dialog' || key === 'transfer-preview' || key === 'transfer-done') {
+  if (key === 'transfer-dialog' || key === 'transfer-dirs' || key === 'transfer-preview' || key === 'transfer-done') {
     await send('Runtime.evaluate', {
       expression: "[...document.querySelectorAll('button')].find(b => b.textContent.includes('转存网盘'))?.click()"
     })
     await sleep(1200)
+  }
+  // 目录选择器：点开「选择目录」，再回到上一级，把网盘里的目录列表拍进来
+  if (key === 'transfer-dirs') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.panel button')].find(b => b.textContent.includes('选择目录'))?.click()"
+    })
+    await sleep(1600)
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.browse button')].find(b => b.textContent.includes('上一级'))?.click()"
+    })
+    await sleep(1400)
+    await send('Runtime.evaluate', {
+      expression: "document.querySelector('.browse')?.scrollIntoView({ block: 'center' })"
+    })
+    await sleep(500)
   }
   if (key === 'transfer-preview' || key === 'transfer-done') {
     await send('Runtime.evaluate', {
@@ -267,6 +284,12 @@ for (const name of shots) {
       expression: `[...document.querySelectorAll('.tab')].find(b => b.textContent.includes('${label}'))?.click()`
     })
     await sleep(700)
+  }
+  if (key === 'search-fixme') {
+    await send('Runtime.evaluate', {
+      expression: "(() => { const inp = document.querySelector('.searchbar input'); if (!inp) return 'no input'; inp.value='找到你的为什么'; inp.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('.searchbar button')?.click(); return 'ok' })()"
+    })
+    await sleep(15000)
   }
   const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   writeFileSync(`${outDir}\\${name}`, Buffer.from(data, 'base64'))

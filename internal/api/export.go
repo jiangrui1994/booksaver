@@ -44,6 +44,16 @@ type exportResp struct {
 	Format string `json:"format"`
 }
 
+// exportFromSourceReq 是「还没读过这本书，直接按来源下载」的入参。
+// 它不要求 bookSourceId——搜索卡片上本来就没有，服务端自己建档。
+type exportFromSourceReq struct {
+	SourceID int64  `json:"sourceId"`
+	BookURL  string `json:"bookUrl"`
+	Title    string `json:"title"`
+	Author   string `json:"author"`
+	Format   string `json:"format"`
+}
+
 var exportSlots = make(chan struct{}, exportJobsMax)
 
 // handleExportCreate 建任务并立刻返回，抓取在后台跑。
@@ -80,6 +90,51 @@ func (s *Server) handleExportCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	go s.runExport(jobID, claims.UserID, ref, format)
+	writeJSON(w, http.StatusAccepted, exportResp{JobID: jobID, Status: "queued", Format: format})
+}
+
+// handleExportFromSource 让搜索结果直接能下单：只给 (源, 书籍地址) 就够。
+//
+// 之前只有 handleExportCreate，要求 bookSourceId——可搜索卡片上没有这个 id，
+// 用户必须先把书打开一次阅读页才解锁下载按钮，这没有道理。
+func (s *Server) handleExportFromSource(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	var req exportFromSourceReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体不合法")
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format != "txt" && format != "epub" {
+		writeErr(w, r, http.StatusBadRequest, "BAD_FORMAT", "只支持 txt 或 epub")
+		return
+	}
+	if req.SourceID <= 0 {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "缺少 sourceId")
+		return
+	}
+
+	// 建档要抓详情 + 目录，给足时间（目录规则失配时源站本身就慢）
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	ref, err := s.ensureBookRecord(ctx, req.SourceID, req.BookURL, req.Title, req.Author)
+	if err != nil {
+		var be *bookErr
+		if errors.As(err, &be) {
+			writeErr(w, r, be.status, be.code, be.msg)
+			return
+		}
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		return
+	}
+
+	jobID, err := s.st.CreateJob(r.Context(), store.JobTypeExport, claims.UserID,
+		store.ExportPayload{BookSourceID: ref.BookSourceID, Format: format})
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "创建导出任务失败")
+		return
+	}
 	go s.runExport(jobID, claims.UserID, ref, format)
 	writeJSON(w, http.StatusAccepted, exportResp{JobID: jobID, Status: "queued", Format: format})
 }

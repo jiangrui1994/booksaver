@@ -321,27 +321,89 @@ func (q *quark) waitTask(ctx context.Context, taskID string) error {
 	return errf(CodeNetwork, "转存任务 60 秒没跑完，去网盘里看看可能已经成功")
 }
 
-// ensureDir 在根目录下找同名文件夹，没有就建一个。返回目录 fid。
-func (q *quark) ensureDir(ctx context.Context, name string) (string, error) {
+// ensureDir 把 toDir 解析成目录 fid，路径里缺的层级自动创建。
+func (q *quark) ensureDir(ctx context.Context, path string) (string, error) {
+	return q.resolveDir(ctx, path, true)
+}
+
+// resolveDir 逐级解析 "a/b/c"。
+//
+// 早期版本只支持「根目录下一层文件夹名」，于是默认值 BookSaver/《书名》会被当成
+// 一个名字里带斜杠的目录——用户看到的是文件全堆在根目录，还以为转存失败。
+// 多级路径必须逐级找 fid，每一级都没有再建。
+func (q *quark) resolveDir(ctx context.Context, path string, create bool) (string, error) {
+	clean := strings.Trim(strings.TrimSpace(path), "/")
+	clean = strings.ReplaceAll(clean, "\\", "/")
+	if clean == "" {
+		return "0", nil
+	}
+	parent := "0"
+	for _, seg := range strings.Split(clean, "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		fid, err := q.findDir(ctx, parent, seg)
+		if err != nil {
+			return "", err
+		}
+		if fid == "" {
+			if !create {
+				return "", errf(CodeDirNotFound, "网盘里没有这个目录：%s", seg)
+			}
+			fid, err = q.createDir(ctx, parent, seg)
+			if err != nil {
+				return "", err
+			}
+		}
+		parent = fid
+	}
+	return parent, nil
+}
+
+// listChildren 列一层目录。夸克里 file_type=0 是文件夹，1 是文件。
+func (q *quark) listChildren(ctx context.Context, pdirFid string) ([]DirEntry, error) {
 	var list struct {
 		List []struct {
 			FID      string `json:"fid"`
 			FileName string `json:"file_name"`
+			FileType int    `json:"file_type"`
+			Dir      bool   `json:"dir"`
 		} `json:"list"`
 	}
-	p := "/1/clouddrive/file/sort?pdir_fid=0&_page=1&_size=100&_fetch_total=1&_sort=file_type:asc,updated_at:desc"
-	if err := q.call(ctx, http.MethodGet, p, nil, &list); err == nil {
-		for _, f := range list.List {
-			if f.FileName == name {
-				return f.FID, nil
-			}
+	p := "/1/clouddrive/file/sort?pdir_fid=" + url.QueryEscape(pdirFid) +
+		"&_page=1&_size=200&_fetch_total=1&_sort=file_type:asc,file_name:asc"
+	if err := q.call(ctx, http.MethodGet, p, nil, &list); err != nil {
+		return nil, err
+	}
+	out := make([]DirEntry, 0, len(list.List))
+	for _, f := range list.List {
+		if !f.Dir && f.FileType != 0 {
+			continue
+		}
+		out = append(out, DirEntry{Name: f.FileName, FID: f.FID})
+	}
+	return out, nil
+}
+
+func (q *quark) findDir(ctx context.Context, parentFid, name string) (string, error) {
+	dirs, err := q.listChildren(ctx, parentFid)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range dirs {
+		if strings.EqualFold(d.Name, name) {
+			return d.FID, nil
 		}
 	}
+	return "", nil
+}
 
+func (q *quark) createDir(ctx context.Context, parentFid, name string) (string, error) {
 	var created struct {
 		FID string `json:"fid"`
 	}
-	body := map[string]any{"pdir_fid": "0", "file_name": name, "dir_path": "", "dir_init_lock": false}
+	body := map[string]any{"pdir_fid": parentFid, "file_name": name, "dir_path": "", "dir_init_lock": false}
 	if err := q.call(ctx, http.MethodPost, "/1/clouddrive/file", body, &created); err != nil {
 		return "", fmt.Errorf("建目录失败：%w", err)
 	}
@@ -349,4 +411,14 @@ func (q *quark) ensureDir(ctx context.Context, name string) (string, error) {
 		return "", errf(CodeUnknown, "建目录没返回 fid")
 	}
 	return created.FID, nil
+}
+
+// ListDirs 给前端「选目录」用：列出 path 下的子目录。路径还没建时回 CodeDirNotFound，
+// 前端据此提示「转存时会自动创建」，而不是弹一个错误。
+func (q *quark) ListDirs(ctx context.Context, path string) ([]DirEntry, error) {
+	fid, err := q.resolveDir(ctx, path, false)
+	if err != nil {
+		return nil, err
+	}
+	return q.listChildren(ctx, fid)
 }

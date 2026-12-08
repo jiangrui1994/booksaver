@@ -40,15 +40,25 @@ type Share struct {
 	Total int
 }
 
+// DirEntry 是网盘里的一个目录，用来给前端做「选目录」。
+type DirEntry struct {
+	Name string `json:"name"`
+	FID  string `json:"fid"`
+}
+
 // Provider 是一个网盘账号的句柄。实现要保证：所有方法都可能返回带 Code 的 *Error。
 type Provider interface {
 	Type() string
 	Check(ctx context.Context) (Info, error)
 	Share(ctx context.Context, shareURL, passcode string) (Share, error)
 	// Save 把 fids 保存到 toDir（空字符串代表网盘根目录），返回实际保存的条目数。
+	// toDir 支持多级路径，如 BookSaver/诡秘之主，中间缺的目录由实现负责创建。
 	Save(ctx context.Context, shareURL, passcode, toDir string, fids []string) (int, error)
 	// Upload 把本地文件推到 toDir（空字符串代表网盘根目录）。
 	Upload(ctx context.Context, req UploadRequest) (UploadResult, error)
+	// ListDirs 列出 path 下的子目录，path 为空代表根目录。
+	// 路径不存在时返回 CodeDirNotFound —— 前端据此提示「会新建」，不是错误弹窗。
+	ListDirs(ctx context.Context, path string) ([]DirEntry, error)
 }
 
 // UploadRequest 是一次上传的入参。Src 必须是可 Seek 的：要先算 md5+sha1 换秒传，
@@ -93,6 +103,7 @@ const (
 	CodeNetwork        = "NETWORK"
 	CodeNotSupported   = "NOT_SUPPORTED"
 	CodeQuotaExceeded  = "QUOTA_EXCEEDED"
+	CodeDirNotFound    = "DIR_NOT_FOUND"
 	CodeUnknown        = "UNKNOWN"
 )
 

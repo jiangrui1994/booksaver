@@ -96,6 +96,36 @@ func mockKindOf(kind string) string {
 	return kind
 }
 
+// ListDirs 读本地 mockdrive 目录，模拟真盘的「选目录」。
+// 路径不存在时同样回 CodeDirNotFound，方便前端在这两种盘上看到一致的行为。
+func (m *mock) ListDirs(ctx context.Context, path string) ([]DirEntry, error) {
+	root := m.root
+	clean := strings.Trim(strings.TrimSpace(path), "/")
+	if clean != "" {
+		for _, seg := range strings.Split(clean, "/") {
+			seg = strings.TrimSpace(seg)
+			if seg == "" || seg == "." || seg == ".." {
+				continue
+			}
+			root = filepath.Join(root, seg)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errf(CodeDirNotFound, "目录还没建：%s", clean)
+		}
+		return nil, errf(CodeUnknown, "读目录失败：%v", err)
+	}
+	out := make([]DirEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			out = append(out, DirEntry{Name: e.Name(), FID: "mock-" + e.Name()})
+		}
+	}
+	return out, nil
+}
+
 // Upload 把文件真写到 data/mockdrive/<dir>/ 下，这样「上传成功」在硬盘上看得见。
 // 真盘那边是一堆分片请求，这里一步到位——但对外表现（fid/名称/大小）要一致，
 // 上层代码不需要知道是真是假。

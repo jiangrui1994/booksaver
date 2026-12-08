@@ -503,6 +503,20 @@ export function fetchExport(jobId: number) {
   return request<ExportJob>(`/api/v1/exports/${jobId}`)
 }
 
+/** 搜索卡片直接下单：只给来源 + 书籍地址，目录由服务端自己抓 */
+export function createExportFromSource(body: {
+  sourceId: number
+  bookUrl: string
+  title?: string
+  author?: string
+  format: 'txt' | 'epub'
+}) {
+  return request<ExportJob>('/api/v1/exports/from-source', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  })
+}
+
 /** 下载要走鉴权头，所以先用 fetch 拿 blob 再手动触发保存 */
 export async function downloadExport(jobId: number, fileName: string) {
   const res = await fetch(`/api/v1/exports/${jobId}/file`, {
@@ -588,6 +602,20 @@ export function checkDrive(id: number) {
 
 export function deleteDrive(id: number) {
   return request<{ ok: boolean }>(`/api/v1/drives/${id}`, { method: 'DELETE' })
+}
+
+export interface DriveDir {
+  name: string
+  fid: string
+}
+
+/** 列网盘目录：path 为空就是根目录；exists=false 表示这个目录还没建（转存会自动建） */
+export function listDriveDirs(id: number, path = '') {
+  const qs = new URLSearchParams()
+  if (path) qs.set('path', path)
+  return request<{ path: string; parent: string; dirs: DriveDir[]; exists: boolean }>(
+    `/api/v1/drives/${id}/dirs` + (qs.toString() ? '?' + qs.toString() : '')
+  )
 }
 
 export interface TransferJob {
