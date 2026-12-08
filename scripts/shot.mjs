@@ -97,6 +97,8 @@ if (token) {
 const routes = {
   home: '/',
   search: '/?q=' + encodeURIComponent('诡秘之主'),
+  'search-share': '/?q=' + encodeURIComponent('诡秘之主'),
+  'search-tg': '/?q=' + encodeURIComponent('诡秘之主'),
   'transfer-dialog': '/?q=' + encodeURIComponent('诡秘之主'),
   'transfer-preview': '/?q=' + encodeURIComponent('诡秘之主'),
   'transfer-done': '/?q=' + encodeURIComponent('诡秘之主'),
@@ -134,7 +136,7 @@ const routes = {
 }
 
 // 搜索页真的会并发打真实站点，要等流式结果落定
-const waits = { search: 14000, 'transfer-dialog': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
+const waits = { search: 14000, 'search-share': 14000, 'search-tg': 14000, 'transfer-dialog': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
 
 for (const name of shots) {
   const key = name.replace(/\.png$/, '').replace(/^app-/, '')
@@ -234,6 +236,14 @@ for (const name of shots) {
       expression: "document.querySelector('.grid .col:nth-child(2) .card:last-child')?.scrollIntoView({block:'center'})"
     })
     await sleep(500)
+  }
+  // 二级 tab：点「网盘资源」/「电报频道」，确认切换后只剩这一类（没数据时是空态说明）
+  if (key === 'search-share' || key === 'search-tg') {
+    const label = key === 'search-tg' ? '电报频道' : '网盘资源'
+    await send('Runtime.evaluate', {
+      expression: `[...document.querySelectorAll('.tab')].find(b => b.textContent.includes('${label}'))?.click()`
+    })
+    await sleep(700)
   }
   const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   writeFileSync(`${outDir}\\${name}`, Buffer.from(data, 'base64'))

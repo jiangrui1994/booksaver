@@ -91,6 +91,8 @@ export interface SearchBook {
   /** 来自网盘分享类结果时才有：卡片上的「转存网盘」靠它决定是否可点 */
   shareUrl?: string
   passcode?: string
+  /** 这条分享从哪来：tg（电报频道抓来）/ manual（手工贴的）。找书页二级 tab 靠它分流 */
+  shareOrigin?: string
 }
 
 export interface SearchEvent {

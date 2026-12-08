@@ -67,6 +67,7 @@ func (r *Runner) Channel(ctx context.Context, ch store.TGChannel, pages int) (Re
 				Passcode:  l.Passcode,
 				DriveType: l.DriveType,
 				Note:      l.Note,
+				Origin:    store.OriginTG,
 			})
 		}
 		n, err := r.St.UpsertShares(ctx, items)

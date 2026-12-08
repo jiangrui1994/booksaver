@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/booksaver/booksaver/internal/source/legado"
+	"github.com/booksaver/booksaver/internal/store"
 )
 
 const (
@@ -33,6 +34,9 @@ type bookHit struct {
 	// 而不是点开让用户自己去找链接。
 	ShareURL string `json:"shareUrl,omitempty"`
 	Passcode string `json:"passcode,omitempty"`
+	// ShareOrigin 说明这条分享是手工贴的还是电报抓来的（tg / manual），
+	// 找书页「网盘资源」和「电报频道」两个 tab 用它区分。
+	ShareOrigin string `json:"shareOrigin,omitempty"`
 }
 
 type sourceHit struct {
@@ -61,6 +65,20 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		q = string([]rune(q)[:60])
 	}
 
+	// t 决定这次搜哪条腿：all（默认，书源+分享）、legado（只跑书源）、
+	// share（只查网盘分享库，本地索引秒回）、tg（只看电报抓来的分享）。
+	// 前端二级 tab 直接用这个参数，避免「只想看网盘」还要等 24 个书源超时。
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("t")))
+	if mode == "" {
+		mode = "all"
+	}
+	switch mode {
+	case "all", "legado", "share", "tg":
+	default:
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "t 只能是 all / legado / share / tg")
+		return
+	}
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, r, http.StatusInternalServerError, "NO_STREAM", "当前连接不支持流式响应")
@@ -77,18 +95,39 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), searchBudget)
 	defer cancel()
 
-	sources, err := s.st.SearchSources(r.Context(), searchMaxSources)
-	if err != nil {
-		writeEvent(w, "partial", map[string]any{"query": q, "stage": "error", "message": "读取书源失败"})
-		writeEvent(w, "done", map[string]any{"query": q, "total": 0, "elapsedMs": time.Since(start).Milliseconds()})
-		flusher.Flush()
-		return
+	var sources []store.SearchSource
+	if mode == "all" || mode == "legado" {
+		var err error
+		sources, err = s.st.SearchSources(r.Context(), searchMaxSources)
+		if err != nil {
+			writeEvent(w, "partial", map[string]any{"query": q, "stage": "error", "message": "读取书源失败"})
+			writeEvent(w, "done", map[string]any{"query": q, "total": 0, "elapsedMs": time.Since(start).Milliseconds()})
+			flusher.Flush()
+			return
+		}
 	}
 
 	// 网盘分享库是本地索引，没有网络开销：先查出来，结果可以立刻推给用户。
-	shares, _ := s.st.SearchShares(r.Context(), q, 20)
+	var shares []store.ShareLink
+	if mode == "all" || mode == "share" || mode == "tg" {
+		shares, _ = s.st.SearchShares(r.Context(), q, 20)
+		if mode == "tg" {
+			kept := shares[:0]
+			for _, sl := range shares {
+				if sl.Origin == store.OriginTG {
+					kept = append(kept, sl)
+				}
+			}
+			shares = kept
+		}
+	}
+
 	if len(sources) == 0 && len(shares) == 0 {
-		writeEvent(w, "partial", map[string]any{"query": q, "stage": "no_adapter", "books": []any{}})
+		hint := "还没有启用任何 L1 书源，先去「来源」里导入并启用。"
+		if mode == "share" || mode == "tg" {
+			hint = "分享库还是空的：去「分享库」页导入夸克链接，或在「来源」页登记公开电报频道后同步。"
+		}
+		writeEvent(w, "partial", map[string]any{"query": q, "stage": "no_adapter", "message": hint, "books": []any{}})
 		writeEvent(w, "done", map[string]any{"query": q, "total": 0, "elapsedMs": time.Since(start).Milliseconds()})
 		flusher.Flush()
 		return
@@ -99,6 +138,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		"stage":   "searching",
 		"message": "正在并发查询来源…",
 		"sources": len(sources),
+		"shares":  len(shares),
+		"mode":    mode,
 	})
 	flusher.Flush()
 
@@ -127,6 +168,10 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	agg := make(map[string]*bookHit, 64)
 	order := make([]string, 0, 64)
+	// 同一本书在不同源，常出现「一个带作者、一个不填作者」（小站不抓作者字段），
+	// 按 title|author 会拆成两张卡。这里按标题记一份卡索引，只有该标题下
+	// 确实只有一张卡时才允许「空作者」并进去，避免把同名的不同书混在一起。
+	titleKeys := make(map[string][]string, 64)
 	answered := 0
 	failed := 0
 	logged := 0
@@ -143,9 +188,15 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 				hit = &bookHit{Key: key, Title: sl.Title, Author: sl.Author}
 				agg[key] = hit
 				order = append(order, key)
+				name := normalizeName(sl.Title)
+				titleKeys[name] = append(titleKeys[name], key)
 			}
 			if hit.ShareURL == "" {
 				hit.ShareURL, hit.Passcode = sl.URL, sl.Passcode
+				hit.ShareOrigin = sl.Origin
+			} else if hit.ShareOrigin != "tg" && sl.Origin == "tg" {
+				// 同一本书有多个分享时优先用电报抓的那条：通常是较新的一批
+				hit.ShareOrigin = "tg"
 			}
 			// 分享的标题通常带「全本+番外」这类后缀，作者也常空着。
 			// 记一份「书名 → key」，书源结果按书名并进来，避免同一本书出两张卡。
@@ -187,6 +238,24 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		changed := make([]*bookHit, 0, len(res.books))
 		for _, b := range res.books {
 			key := bookKey(b)
+			// 同名的卡如果只有几张，先试着按「作者相同 / 一方没作者」并进去：
+			// 小站经常不填作者，会让同一本书拆成两张标题一样的卡。
+			// 只有作者都明确且不同时，才各留一张。
+			title := normalizeName(b.Name)
+			if ks := titleKeys[title]; len(ks) > 0 {
+				na := normalizeName(b.Author)
+				for _, k := range ks {
+					ex := agg[k]
+					if ex == nil {
+						continue
+					}
+					ea := normalizeName(ex.Author)
+					if ea == "" || na == "" || ea == na {
+						key = k
+						break
+					}
+				}
+			}
 			// 书名能对上分享卡时，并进那张卡：左能读、右能转，一张卡说清楚。
 			if sk, ok := shareByTitle[normalizeName(b.Name)]; ok {
 				key = sk
@@ -202,6 +271,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 				}
 				agg[key] = hit
 				order = append(order, key)
+				name := normalizeName(b.Name)
+				titleKeys[name] = append(titleKeys[name], key)
 			}
 			if hit.Author == "" {
 				hit.Author = b.Author
@@ -267,6 +338,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		"answered":  answered,
 		"failed":    failed,
 		"sources":   len(sources),
+		"mode":      mode,
 		"elapsedMs": time.Since(start).Milliseconds(),
 	})
 	flusher.Flush()

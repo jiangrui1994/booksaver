@@ -21,8 +21,17 @@ type ShareLink struct {
 	DriveType string
 	SizeText  string
 	Note      string
+	// Origin 记录这条分享从哪来：manual（人手工贴进来）/ tg（电报频道抓来）。
+	// 找书页的「网盘资源」「电报频道」两个 tab 靠它区分。
+	Origin    string
 	CreatedAt time.Time
 }
+
+// OriginManual / OriginTG 是 share_links.origin 的两个取值。
+const (
+	OriginManual = "manual"
+	OriginTG     = "tg"
+)
 
 // UpsertShares 幂等写入：同一个 url 重复导入只更新标题/提取码，不重复计数。
 func (s *Store) UpsertShares(ctx context.Context, items []ShareLink) (int, error) {
@@ -37,13 +46,14 @@ func (s *Store) UpsertShares(ctx context.Context, items []ShareLink) (int, error
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO share_links (title, author, url, passcode, drive_type, size_text, note, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO share_links (title, author, url, passcode, drive_type, size_text, note, origin, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(url) DO UPDATE SET
 			title = excluded.title,
 			author = CASE WHEN excluded.author <> '' THEN excluded.author ELSE share_links.author END,
 			passcode = CASE WHEN excluded.passcode <> '' THEN excluded.passcode ELSE share_links.passcode END,
 			size_text = CASE WHEN excluded.size_text <> '' THEN excluded.size_text ELSE share_links.size_text END,
+			origin = CASE WHEN excluded.origin <> '' THEN excluded.origin ELSE share_links.origin END,
 			updated_at = excluded.updated_at`)
 	if err != nil {
 		return 0, err
@@ -56,7 +66,11 @@ func (s *Store) UpsertShares(ctx context.Context, items []ShareLink) (int, error
 		if dt == "" {
 			dt = "quark"
 		}
-		if _, err := stmt.ExecContext(ctx, it.Title, it.Author, it.URL, it.Passcode, dt, it.SizeText, it.Note, now, now); err != nil {
+		origin := it.Origin
+		if origin == "" {
+			origin = OriginManual
+		}
+		if _, err := stmt.ExecContext(ctx, it.Title, it.Author, it.URL, it.Passcode, dt, it.SizeText, it.Note, origin, now, now); err != nil {
 			return n, err
 		}
 		n++
@@ -80,7 +94,7 @@ func (s *Store) SearchShares(ctx context.Context, q string, limit int) ([]ShareL
 	like := "%" + escapeLike(q) + "%"
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, title, COALESCE(author,''), url, COALESCE(passcode,''), drive_type,
-		       COALESCE(size_text,''), COALESCE(note,''), COALESCE(created_at,0)
+		       COALESCE(size_text,''), COALESCE(note,''), COALESCE(origin,'manual'), COALESCE(created_at,0)
 		FROM share_links
 		WHERE title LIKE ? ESCAPE '\' OR author LIKE ? ESCAPE '\'
 		ORDER BY id DESC LIMIT ?`, like, like, limit)
@@ -100,7 +114,7 @@ func (s *Store) ListShares(ctx context.Context, q string, limit int) ([]ShareLin
 	if q == "" {
 		rows, err := s.db.QueryContext(ctx, `
 			SELECT id, title, COALESCE(author,''), url, COALESCE(passcode,''), drive_type,
-			       COALESCE(size_text,''), COALESCE(note,''), COALESCE(created_at,0)
+			       COALESCE(size_text,''), COALESCE(note,''), COALESCE(origin,'manual'), COALESCE(created_at,0)
 			FROM share_links ORDER BY id DESC LIMIT ?`, limit)
 		if err != nil {
 			return nil, err
@@ -134,7 +148,7 @@ func scanShares(rows *sql.Rows) ([]ShareLink, error) {
 		var it ShareLink
 		var created int64
 		if err := rows.Scan(&it.ID, &it.Title, &it.Author, &it.URL, &it.Passcode,
-			&it.DriveType, &it.SizeText, &it.Note, &created); err != nil {
+			&it.DriveType, &it.SizeText, &it.Note, &it.Origin, &created); err != nil {
 			return nil, err
 		}
 		it.CreatedAt = time.Unix(created, 0)

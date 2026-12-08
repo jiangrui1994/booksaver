@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import BookCard from '../components/BookCard.vue'
@@ -21,6 +21,74 @@ const stage = ref('')
 const abort = ref<AbortController | null>(null)
 /** 点「转存网盘」时记下这本书，弹窗里把目录预填成 BookSaver/书名 */
 const transferFor = ref<SearchBook | null>(null)
+
+/**
+ * 结果区的二级 tab：一次 all 搜索已经把三条腿都查过（书源走网络、
+ * 分享库是本地索引），所以切换 tab 只做过滤，不重新发请求 —— 切过去
+ * 立刻有内容，比再等 12 秒书源超时体验好得多。
+ */
+const tabs = [
+  { key: 'all', label: '全部源' },
+  { key: 'legado', label: 'Legado 书源' },
+  { key: 'share', label: '网盘资源' },
+  { key: 'tg', label: '电报频道' }
+] as const
+
+type TabKey = (typeof tabs)[number]['key']
+const tab = ref<TabKey>('all')
+
+/** 有可读的书源（sourceId 是阅读入口要用的）才算 Legado 结果 */
+function hasLegado(b: SearchBook) {
+  return (b.sources ?? []).some((s) => s.sourceId > 0)
+}
+
+function hasShare(b: SearchBook) {
+  return !!b.shareUrl
+}
+
+function fromTG(b: SearchBook) {
+  return b.shareOrigin === 'tg'
+}
+
+function countOf(k: TabKey) {
+  switch (k) {
+    case 'legado':
+      return books.value.filter(hasLegado).length
+    case 'share':
+      return books.value.filter(hasShare).length
+    case 'tg':
+      return books.value.filter(fromTG).length
+    default:
+      return books.value.length
+  }
+}
+
+const visibleBooks = computed(() => {
+  switch (tab.value) {
+    case 'legado':
+      return books.value.filter(hasLegado)
+    case 'share':
+      return books.value.filter(hasShare)
+    case 'tg':
+      return books.value.filter(fromTG)
+    default:
+      return books.value
+  }
+})
+
+/** 某个 tab 空掉时，告诉用户「为什么空」而不是只留一片白 */
+const tabEmptyText = computed(() => {
+  switch (tab.value) {
+    case 'legado':
+      return '这本书只有网盘分享，没有能直接读的书源。'
+    case 'share':
+      return '这本书还没有网盘分享：书源能读，但没有可转存的夸克链接。'
+    case 'tg':
+      return '电报频道里还没有这本书的分享，频道里贴过的夸克链接会出现在这里。'
+    default:
+      return ''
+  }
+})
 
 const hotWords = ['诡秘之主', '三体', '大奉打更人', '凡人修仙传', '道诡异仙', '剑来']
 
@@ -58,7 +126,8 @@ async function run(keyword?: string) {
       (name, data) => {
         if (name === 'partial') {
           if (data.stage === 'no_adapter') {
-            notice.value = '还没有启用任何 L1 书源，先去「来源」里导入并启用。'
+            notice.value =
+              data.message || '还没有启用任何 L1 书源，先去「来源」里导入并启用。'
             return
           }
           if (data.stage === 'searching') {
@@ -118,6 +187,7 @@ function mergeBooks(prev: SearchBook[], incoming: SearchBook[], keyword: string)
     if (!old.shareUrl && b.shareUrl) {
       old.shareUrl = b.shareUrl
       old.passcode = b.passcode
+      old.shareOrigin = b.shareOrigin
     }
   }
   return [...map.values()].sort((a, b) => score(b, keyword) - score(a, keyword))
@@ -207,15 +277,39 @@ onMounted(() => {
   </section>
 
   <section v-else-if="status === 'done' && books.length">
+    <div class="tabs" role="tablist" aria-label="按来源筛选">
+      <button
+        v-for="t in tabs"
+        :key="t.key"
+        type="button"
+        role="tab"
+        class="tab"
+        :class="{ active: tab === t.key, 'is-empty': !countOf(t.key) }"
+        :aria-selected="tab === t.key"
+        @click="tab = t.key"
+      >
+        {{ t.label }}
+        <span class="tab-n num">{{ countOf(t.key) }}</span>
+      </button>
+    </div>
+
     <div class="result-head">
-      <span class="num">{{ books.length }} 本</span>
+      <span class="num"
+        >{{ visibleBooks.length }} 本<template v-if="tab !== 'all'"> / 共 {{ books.length }} 本</template></span
+      >
       <span class="muted">
         {{ answered }} / {{ totalSources }} 个来源有结果 · {{ elapsed }}ms
         <template v-if="failed"> · {{ failed }} 个源无响应</template>
       </span>
     </div>
+
+    <div v-if="!visibleBooks.length" class="tab-empty">
+      <p>{{ tabEmptyText }}</p>
+      <AppButton size="sm" @click="tab = 'all'">看全部 {{ books.length }} 本</AppButton>
+    </div>
+
     <div class="list">
-      <BookCard v-for="b in books" :key="b.key" :book="b">
+      <BookCard v-for="b in visibleBooks" :key="b.key" :book="b">
         <template #actions>
           <AppButton variant="primary" size="sm" @click="openBook(b)">在线阅读</AppButton>
           <AppButton
@@ -425,13 +519,72 @@ onMounted(() => {
   }
 }
 
+/* 二级 tab：下划线风格，右侧数字是这一类的结果条数 */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+  padding: var(--sp-4) 0 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0 0 10px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--ink-3);
+  font-size: var(--fz-body-s);
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.tab:hover {
+  color: var(--ink);
+}
+
+.tab.active {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.tab.is-empty:not(.active) {
+  opacity: 0.55;
+}
+
+.tab-n {
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.tab.active .tab-n {
+  color: var(--accent);
+}
+
+.tab-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-8) 0 var(--sp-6);
+}
+
+.tab-empty p {
+  margin: 0;
+  color: var(--ink-2);
+  max-width: 520px;
+}
+
 .result-head {
   display: flex;
   align-items: baseline;
   gap: var(--sp-3);
-  padding: var(--sp-4) 0 var(--sp-3);
-  border-bottom: 1px solid var(--line);
-  margin: 0 0 var(--sp-4);
+  padding: var(--sp-3) 0;
+  margin: 0 0 var(--sp-2);
   font-size: var(--fz-body-s);
 }
 
