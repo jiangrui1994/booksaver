@@ -169,6 +169,11 @@ function cleanPath(p: string) {
     .join('/')
 }
 
+function parentPath(p: string) {
+  const i = p.lastIndexOf('/')
+  return i >= 0 ? p.slice(0, i) : ''
+}
+
 async function loadDirs() {
   const d = current.value
   if (!d) return
@@ -198,7 +203,9 @@ async function toggleBrowse() {
     return
   }
   browseOpen.value = true
-  dirPath.value = cleanPath(toDir.value)
+  // 从「目标目录的父级」开始浏览：默认值是 BookSaver/书名，书名那层通常还没建，
+  // 直接停在它上面只会看到一句「还没建」，反而看不到网盘里真实有什么。
+  dirPath.value = parentPath(cleanPath(toDir.value))
   await loadDirs()
 }
 
