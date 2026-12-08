@@ -180,10 +180,16 @@ async function loadDirs() {
   browsing.value = true
   dirErr.value = ''
   try {
-    const r = await listDriveDirs(d.id, dirPath.value)
-    dirs.value = r.dirs || []
-    dirParent.value = r.parent || ''
-    dirExists.value = r.exists !== false
+    // 目标路径还没建（新用户的 BookSaver 就是这种情况）时自动退到最近的已存在
+    // 上级：否则第一眼只有一句「还没建」，等于没给他看网盘里有什么。
+    for (let i = 0; i < 8; i++) {
+      const r = await listDriveDirs(d.id, dirPath.value)
+      dirs.value = r.dirs || []
+      dirParent.value = r.parent || ''
+      dirExists.value = r.exists !== false
+      if (dirExists.value || !dirPath.value) break
+      dirPath.value = r.parent || ''
+    }
   } catch (e: any) {
     dirs.value = []
     dirExists.value = false
