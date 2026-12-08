@@ -92,8 +92,17 @@ func (q *quark) call(ctx context.Context, method, path string, body any, out any
 	defer resp.Body.Close()
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if resp.StatusCode == http.StatusUnauthorized {
 		return errf(CodeCookieExpired, "Cookie 已失效，请重新登录夸克网页版后复制新的 Cookie")
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		// 403 在夸克里更多是业务拒绝，不是登录态问题：转存 token 校验失败
+		// 就是 403 + 41020。一律翻成「Cookie 失效」会让用户白换十次 Cookie。
+		var r quarkResp
+		if err := json.Unmarshal(raw, &r); err == nil && (r.Message != "" || r.Code != 0) {
+			return mapQuarkErr(r.Status, r.Code, r.Message, resp.StatusCode)
+		}
+		return errf(CodeUnknown, "夸克拒绝了这次请求（HTTP 403）：%s", snippet(raw))
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return errf(CodeRateLimited, "请求太频繁，被夸克限流了，等几分钟再试")
@@ -125,6 +134,10 @@ func mapQuarkErr(status, code int, msg string, httpStatus int) error {
 		return errf(CodeShareInvalid, "分享已失效：%s", msg)
 	case strings.Contains(msg, "空间") || strings.Contains(msg, "容量"):
 		return errf(CodeQuotaExceeded, "网盘空间不足：%s", msg)
+	case code == 41020 || strings.Contains(msg, "token校验异常") || strings.Contains(msg, "token 校验异常"):
+		// 转存被拒：share_fid_token 与换 token 的那次会话对不上。
+		// 这不是登录态问题，换 Cookie 也解决不了，得重新解析分享再来。
+		return errf(CodeUnknown, "转存被夸克拒绝：分享令牌校验失败（%s）。重新点一次「转存网盘」让服务端重新解析分享即可", msg)
 	case httpStatus == 429 || strings.Contains(low, "rate"):
 		return errf(CodeRateLimited, "被夸克限流了，稍后再试")
 	case msg == "":
@@ -190,7 +203,7 @@ func (q *quark) Share(ctx context.Context, shareURL, passcode string) (Share, er
 		Dir      bool   `json:"dir"`
 		Size     int64  `json:"size"`
 	}
-	out := Share{PwdID: pid}
+	out := Share{PwdID: pid, Stoken: st}
 	seen := map[string]bool{}
 
 	for page := 1; page <= 10; page++ {
@@ -237,13 +250,15 @@ func (q *quark) Save(ctx context.Context, shareURL, passcode, toDir string, fids
 	if err != nil {
 		return 0, err
 	}
-	st, err := q.stoken(ctx, pid, strings.TrimSpace(passcode))
-	if err != nil {
-		return 0, err
-	}
+	// 只解析一次：detail 里的 share_fid_token 与这次换来的 stoken 绑定，
+	// 保存时必须原样带回去。以前这里另换了一次 stoken，夸克回 403/41020。
 	sh, err := q.Share(ctx, shareURL, passcode)
 	if err != nil {
 		return 0, err
+	}
+	st := sh.Stoken
+	if st == "" {
+		return 0, errf(CodeShareInvalid, "没拿到分享令牌，重新解析分享再试")
 	}
 
 	want := make(map[string]bool, len(fids))

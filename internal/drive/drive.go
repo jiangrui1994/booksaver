@@ -38,6 +38,10 @@ type Share struct {
 	Title string
 	Items []Item
 	Total int
+	// Stoken 是解析这次分享时换来的临时令牌。
+	// 关键：save 时必须用它，而不是重新换一个——夸克的 share_fid_token
+	// 与换 token 的那次会话绑定，Save 里另换一个 stoken 就会「token 校验异常」(41020)。
+	Stoken string
 }
 
 // DirEntry 是网盘里的一个目录，用来给前端做「选目录」。
