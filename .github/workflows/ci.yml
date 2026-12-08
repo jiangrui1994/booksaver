@@ -10,9 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: 占位前端资源
+        # go:embed all:dist 要求目录存在，CI 里前端产物不参与构建，放个占位即可
+        run: mkdir -p internal/web/dist && printf '<!doctype html><title>placeholder</title>\n' > internal/web/dist/index.html
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
           cache: true
       - name: 依赖
         run: go mod download
