@@ -46,6 +46,11 @@ type UploadPayload struct {
 	ExportJobID int64  `json:"exportJobId"`
 	DriveID     int64  `json:"driveId"`
 	Dir         string `json:"dir"`
+	// Title 是这本书的名字，只为了任务中心那一行能显示「诡秘之主」而不是「（已删除的书）」：
+	// 上传任务本身不需要书名，但列表要能认出它是哪一本。
+	Title string `json:"title"`
+	// FileName 同理：失败时文件根本没写进网盘，拿不到名字，只能靠建任务时带上。
+	FileName string `json:"fileName"`
 }
 
 func (s *Store) CreateJob(ctx context.Context, jobType string, userID int64, payload any) (int64, error) {

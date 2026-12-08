@@ -104,10 +104,27 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if j.Type == store.JobTypeUpload {
-			// 上传任务的标题记在自己结果里：payload 只有任务号，反查一次导出任务
-			// 只为拿书名并不难，但没必要在列表里为每条记录多查一次库。
+			// 上传任务的标题和文件名只能靠建任务时带上：失败时网盘里什么都没写，
+			// 结果串里自然没有 names，任务行就会变成一条没名字的记录。
+			var up store.UploadPayload
+			_ = json.Unmarshal([]byte(j.Payload), &up)
+			it.Title = up.Title
+			it.FileName = up.FileName
 			if len(it.Names) > 0 {
 				it.FileName = it.Names[0]
+			}
+			if it.Title == "" && up.ExportJobID > 0 {
+				// 老任务的 payload 里没记书名（这几个字段是后加的），顺手反查一次导出任务：
+				// 导出结果串里没有 title，得从它的 payload 拿 bookSourceId 再查书。
+				if exp, err := s.st.GetJob(r.Context(), up.ExportJobID); err == nil {
+					var ep store.ExportPayload
+					if json.Unmarshal([]byte(exp.Payload), &ep) == nil && ep.BookSourceID > 0 {
+						if ref, e := s.st.GetBookSourceRef(r.Context(), ep.BookSourceID); e == nil {
+							it.Title = ref.Title
+							it.BookSourceID = ep.BookSourceID
+						}
+					}
+				}
 			}
 			items = append(items, it)
 			continue
@@ -244,10 +261,61 @@ func (s *Server) handleJobRetry(w http.ResponseWriter, r *http.Request) {
 		go s.runTransfer(jobID, claims.UserID, in)
 		writeJSON(w, http.StatusAccepted, map[string]any{"jobId": jobID, "status": "queued"})
 
+	case store.JobTypeUpload:
+		var up store.UploadPayload
+		if json.Unmarshal([]byte(job.Payload), &up) != nil || up.ExportJobID <= 0 || up.DriveID <= 0 {
+			writeErr(w, r, http.StatusBadRequest, "BAD_PAYLOAD", "这条上传任务没记下是哪个导出件、哪个账号，去导出任务那一行点「存网盘」")
+			return
+		}
+		exp, err := s.st.GetJob(r.Context(), up.ExportJobID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && exp.Status != "done") {
+			writeErr(w, r, http.StatusConflict, "EXPORT_GONE", "原导出任务已经不在了或还没跑完，去导出任务那一行点「存网盘」")
+			return
+		}
+		if err != nil {
+			writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取导出任务失败")
+			return
+		}
+		var ep store.ExportPayload
+		_ = json.Unmarshal([]byte(exp.Payload), &ep)
+		path := s.exportPath(exp.ID, ep.Format)
+		fi, err := os.Stat(path)
+		if err != nil {
+			writeErr(w, r, http.StatusNotFound, "FILE_MISSING", "产物文件已被清理，先在导出任务上点「再导一次」")
+			return
+		}
+		d, err := s.st.GetDrive(r.Context(), claims.UserID, up.DriveID)
+		if err != nil {
+			writeErr(w, r, http.StatusBadRequest, "NO_DRIVE", "这个网盘账号已经不在了，重新选一个")
+			return
+		}
+		// 这里是「重试」最常见的一道坎：Cookie 真的失效了，再重两遍也只会再失败两遍。
+		if d.Status == "expired" {
+			writeErr(w, r, http.StatusConflict, "COOKIE_EXPIRED", "这个网盘账号的 Cookie 已失效，先去「网盘」页重新绑定")
+			return
+		}
+		title := up.Title
+		if title == "" {
+			if ref, e := s.st.GetBookSourceRef(r.Context(), ep.BookSourceID); e == nil {
+				title = ref.Title
+			}
+		}
+		fileName := up.FileName
+		if fileName == "" {
+			fileName = exportFileName(title, ep.Format, exp.ID)
+		}
+		jobID, err := s.st.CreateJob(r.Context(), store.JobTypeUpload, claims.UserID, store.UploadPayload{
+			ExportJobID: exp.ID, DriveID: up.DriveID, Dir: up.Dir, Title: title, FileName: fileName,
+		})
+		if err != nil {
+			writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "创建上传任务失败")
+			return
+		}
+		go s.runUpload(jobID, claims.UserID, d, up.Dir, path, fileName, contentTypeOf(ep.Format), fi.Size(), title)
+		writeJSON(w, http.StatusAccepted, map[string]any{"jobId": jobID, "status": "queued"})
+
 	default:
-		// 上传任务没有 payload 之外的落点信息（文件名、大小、mime 都在导出时算），
-		// 重算一遍等于把 upload 的入参逻辑复制一份，不如让用户从导出任务里重新点「存网盘」。
-		writeErr(w, r, http.StatusBadRequest, "NOT_RETRYABLE", "上传任务不能单独重试，去导出任务那一行点「存网盘」")
+		writeErr(w, r, http.StatusBadRequest, "NOT_RETRYABLE", "这种任务不支持重试")
 	}
 }
 

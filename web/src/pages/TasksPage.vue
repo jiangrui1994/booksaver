@@ -57,7 +57,8 @@ async function load(silent = false) {
   try {
     const r = await fetchJobs(50)
     items.value = r.items || []
-    error.value = ''
+    // 轮询不清错误：刚报出来的「上传失败：Cookie 已失效」不该被下一轮静默刷新抹掉
+    if (!silent) error.value = ''
   } catch (e: any) {
     error.value = e?.message || '任务读取失败'
   } finally {
@@ -94,7 +95,7 @@ async function again(j: JobRow) {
   notice.value = ''
   try {
     const r = await retryJob(j.jobId)
-    const label = j.type === 'transfer' ? '转存' : '导出'
+    const label = j.type === 'transfer' ? '转存' : j.type === 'upload' ? '上传' : '导出'
     notice.value = `已重新发起${label} #${r.jobId}`
     await load(true)
   } catch (e: any) {
@@ -142,10 +143,29 @@ async function submitUpload(j: JobRow) {
     notice.value = `已开始上传「${r.fileName}」（${size(r.fileSize)}）→ ${r.dir || '网盘主目录'}，进度在下面这条任务里`
     uploadFor.value = null
     await load(true)
+    // 上传是后台任务，但「一开始就失败」（Cookie 失效之类）不该拖到用户下次刷新才发现：
+    // 跟一次，5 秒内没结果就交给列表自己轮询。
+    void watchUpload(r.jobId)
   } catch (e: any) {
     error.value = e?.message || '上传发起失败'
   } finally {
     uploading.value = false
+  }
+}
+
+async function watchUpload(jobId: number) {
+  await new Promise((r) => setTimeout(r, 2500))
+  try {
+    const list = await fetchJobs(50)
+    const row = (list.items || []).find((x) => x.jobId === jobId)
+    if (!row) return
+    items.value = list.items
+    if (row.status === 'failed') {
+      notice.value = ''
+      error.value = `「${row.title || row.fileName || '导出件'}」上传失败：${row.error || '未知原因'}`
+    }
+  } catch {
+    // 列表本身有轮询，这里失败不影响什么
   }
 }
 
@@ -167,6 +187,18 @@ function when(ts?: number) {
   const d = new Date(ts * 1000)
   const pad = (v: number) => String(v).padStart(2, '0')
   return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** 任务行没有名字时的兜底：按类型说清楚「这是什么任务」，别一律写成「已删除的书」 */
+function fallbackTitle(j: JobRow) {
+  if (j.type === 'transfer') return '（未命名分享）'
+  if (j.type === 'upload') return '（导出件上传）'
+  return '（已删除的书）'
+}
+
+/** 网盘侧的错误（Cookie 失效之类）得用户自己去「网盘」页处理，给个直达入口 */
+function needsRebind(j: JobRow) {
+  return j.status === 'failed' && /cookie|失效|登录|授权|限流/i.test(j.error || '')
 }
 
 function statusText(j: JobRow) {
@@ -232,7 +264,7 @@ onBeforeUnmount(() => {
     <article v-for="j in shown" :key="j.jobId" class="row">
       <div class="line1">
         <h3 class="title">
-          {{ j.title || j.shareTitle || (j.names && j.names[0]) || j.fileName || (j.type === 'transfer' ? '（未命名分享）' : '（已删除的书）') }}
+          {{ j.title || j.shareTitle || (j.names && j.names[0]) || j.fileName || fallbackTitle(j) }}
           <span class="fmt">{{
             j.type === 'transfer' ? '转存' : j.type === 'upload' ? '上传' : (j.format || '').toUpperCase()
           }}</span>
@@ -270,7 +302,12 @@ onBeforeUnmount(() => {
         <span>点「下载到本机」才会拉到你电脑的下载目录。</span>
       </p>
 
-      <p v-if="j.error" class="err">{{ j.error }}</p>
+      <p v-if="j.error" class="err">
+        {{ j.error }}
+        <button v-if="needsRebind(j)" class="link" type="button" @click="router.push('/drives')">
+          去重新绑定夸克账号
+        </button>
+      </p>
 
       <div v-if="j.failedTitles && j.failedTitles.length" class="missing">
         <button class="link" type="button" @click="toggleTitles(j.jobId)">
@@ -295,12 +332,12 @@ onBeforeUnmount(() => {
             存网盘
           </AppButton>
           <AppButton
-            v-if="j.type !== 'upload' && (j.status === 'done' || j.status === 'failed')"
+            v-if="j.status === 'done' || j.status === 'failed'"
             size="sm"
             :disabled="busyId === j.jobId"
             @click="again(j)"
           >
-            {{ j.type === 'transfer' ? '再转存一次' : '再导一次' }}
+            {{ j.type === 'transfer' ? '再转存一次' : j.type === 'upload' ? '再上传一次' : '再导一次' }}
           </AppButton>
           <button
             v-if="j.status === 'done' || j.status === 'failed'"
