@@ -303,14 +303,14 @@ onMounted(async () => {
         <span class="s">启用 {{ stats.enabled }}</span>
       </div>
       <div class="cell">
-        <span class="k">L1 可跑</span>
+        <span class="k">L1 纯规则</span>
         <span class="v num">{{ l1Count }}</span>
-        <span class="s">纯选择器，本期支持</span>
+        <span class="s">只吃选择器，最快</span>
       </div>
       <div class="cell">
-        <span class="k">需 JS 规则</span>
+        <span class="k">JS 可跑</span>
         <span class="v num">{{ jsCount }}</span>
-        <span class="s">等 L2 引擎</span>
+        <span class="s">@js / &lt;js&gt; 会执行</span>
       </div>
       <div class="cell">
         <span class="k">缺规则</span>
