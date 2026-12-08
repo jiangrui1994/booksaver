@@ -35,6 +35,7 @@ type jobItem struct {
 	ToDir      string   `json:"toDir,omitempty"`
 	DriveType  string   `json:"driveType,omitempty"`
 	ShareTitle string   `json:"shareTitle,omitempty"`
+	Quick      bool     `json:"quick,omitempty"`
 	FileName   string   `json:"fileName,omitempty"`
 	FileSize   int64    `json:"fileSize,omitempty"`
 	Download   string   `json:"downloadUrl,omitempty"`
@@ -80,6 +81,9 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 				ToDir        string   `json:"toDir"`
 				DriveType    string   `json:"driveType"`
 				ShareTitle   string   `json:"shareTitle"`
+				Title        string   `json:"title"`
+				Quick        bool     `json:"quick"`
+				FileSize     int64    `json:"fileSize"`
 			}
 			if json.Unmarshal([]byte(j.Result), &stat) == nil {
 				it.Chapters, it.Written, it.Failed = stat.Chapters, stat.Written, stat.Failed
@@ -87,7 +91,23 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 				it.FailedTitles = stat.FailedTitles
 				it.Files, it.Names = stat.Files, stat.Names
 				it.ToDir, it.DriveType, it.ShareTitle = stat.ToDir, stat.DriveType, stat.ShareTitle
+				it.Quick = stat.Quick
+				if stat.FileSize > 0 {
+					it.FileSize = stat.FileSize
+				}
+				if stat.Title != "" {
+					it.Title = stat.Title
+				}
 			}
+		}
+		if j.Type == store.JobTypeUpload {
+			// 上传任务的标题记在自己结果里：payload 只有任务号，反查一次导出任务
+			// 只为拿书名并不难，但没必要在列表里为每条记录多查一次库。
+			if len(it.Names) > 0 {
+				it.FileName = it.Names[0]
+			}
+			items = append(items, it)
+			continue
 		}
 		if j.Type == store.JobTypeTransfer {
 			it.Title = it.ShareTitle

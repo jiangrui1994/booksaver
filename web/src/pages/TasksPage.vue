@@ -7,6 +7,9 @@ import {
   deleteJob,
   downloadExport,
   fetchJobs,
+  listDrives,
+  uploadExport,
+  type DriveAccount,
   type JobRow
 } from '../api/client'
 
@@ -18,6 +21,13 @@ const notice = ref('')
 const busyId = ref<number | null>(null)
 const filter = ref<'all' | 'running' | 'done' | 'failed'>('all')
 const openTitles = ref<number[]>([])
+
+// 「存网盘」的小面板：只展开一行，不弹全局对话框——任务中心本来就是逐条处理的地方
+const drives = ref<DriveAccount[]>([])
+const uploadFor = ref<number | null>(null)
+const uploadDrive = ref(0)
+const uploadDir = ref('BookSaver')
+const uploading = ref(false)
 
 let timer: number | undefined
 
@@ -93,6 +103,46 @@ function save(j: JobRow) {
   void downloadExport(j.jobId, j.fileName || `job_${j.jobId}.${j.format || 'txt'}`)
 }
 
+// openUpload 先拉一次网盘账号：没绑过就直接把用户送去绑定页，
+// 比让他在面板里对着空下拉框猜「为什么没有可选项」要好。
+async function openUpload(j: JobRow) {
+  error.value = ''
+  notice.value = ''
+  uploadDir.value = j.toDir || 'BookSaver'
+  try {
+    if (!drives.value.length) {
+      drives.value = (await listDrives()).items || []
+    }
+  } catch (e: any) {
+    error.value = e?.message || '网盘账号读取失败'
+    return
+  }
+  const usable = drives.value.filter((d) => d.status !== 'expired')
+  if (!usable.length) {
+    error.value = '还没有可用的网盘账号，先去绑定一个夸克账号'
+    router.push('/drives')
+    return
+  }
+  uploadDrive.value = usable[0].id
+  uploadFor.value = j.jobId
+}
+
+async function submitUpload(j: JobRow) {
+  if (!uploadDrive.value) return
+  uploading.value = true
+  notice.value = ''
+  try {
+    const r = await uploadExport(j.jobId, uploadDrive.value, uploadDir.value)
+    notice.value = `已开始上传「${r.fileName}」（${size(r.fileSize)}）→ ${r.dir}，进度在下面这条任务里`
+    uploadFor.value = null
+    await load(true)
+  } catch (e: any) {
+    error.value = e?.message || '上传发起失败'
+  } finally {
+    uploading.value = false
+  }
+}
+
 function toggleTitles(jobId: number) {
   openTitles.value = openTitles.value.includes(jobId)
     ? openTitles.value.filter((x) => x !== jobId)
@@ -114,9 +164,13 @@ function when(ts?: number) {
 }
 
 function statusText(j: JobRow) {
-  if (j.status === 'done') return '已完成'
+  if (j.status === 'done') return j.type === 'upload' && j.quick ? '已秒传' : '已完成'
   if (j.status === 'failed') return '失败'
-  if (j.status === 'running') return `导出中 ${j.progress}%`
+  if (j.status === 'running') {
+    if (j.type === 'upload') return `上传中 ${j.progress}%`
+    if (j.type === 'transfer') return `转存中 ${j.progress}%`
+    return `导出中 ${j.progress}%`
+  }
   return '排队中'
 }
 
@@ -172,8 +226,10 @@ onBeforeUnmount(() => {
     <article v-for="j in shown" :key="j.jobId" class="row">
       <div class="line1">
         <h3 class="title">
-          {{ j.title || (j.type === 'transfer' ? '（分享已失效）' : '（已删除的书）') }}
-          <span class="fmt">{{ j.type === 'transfer' ? '转存' : (j.format || '').toUpperCase() }}</span>
+          {{ j.title || (j.type === 'transfer' ? '（分享已失效）' : j.fileName || '（已删除的书）') }}
+          <span class="fmt">{{
+            j.type === 'transfer' ? '转存' : j.type === 'upload' ? '上传' : (j.format || '').toUpperCase()
+          }}</span>
         </h3>
         <span class="st" :class="j.status">{{ statusText(j) }}</span>
       </div>
@@ -182,10 +238,12 @@ onBeforeUnmount(() => {
         <i :style="{ width: Math.max(4, j.progress) + '%' }" />
       </div>
 
-      <p v-if="j.type === 'transfer'" class="stats">
+      <p v-if="j.type === 'transfer' || j.type === 'upload'" class="stats">
         <span>网盘 <b>{{ j.driveType || 'quark' }}</b></span>
         <span>文件 <b class="num">{{ j.files || 0 }}</b></span>
         <span v-if="j.toDir">目录 <b>{{ j.toDir }}</b></span>
+        <span v-if="j.fileSize">大小 <b class="num">{{ size(j.fileSize) }}</b></span>
+        <span v-if="j.quick" class="hot">秒传（没真的上传字节）</span>
         <span v-if="j.elapsedMs">耗时 <b class="num">{{ (j.elapsedMs / 1000).toFixed(1) }}s</b></span>
       </p>
 
@@ -216,6 +274,13 @@ onBeforeUnmount(() => {
             下载
           </AppButton>
           <AppButton
+            v-if="j.type === 'export' && j.status === 'done' && j.downloadUrl"
+            size="sm"
+            @click="openUpload(j)"
+          >
+            存网盘
+          </AppButton>
+          <AppButton
             v-if="j.status === 'done' || j.status === 'failed'"
             size="sm"
             :disabled="busyId === j.jobId"
@@ -232,6 +297,31 @@ onBeforeUnmount(() => {
           >
             {{ busyId === j.jobId ? '删除中…' : '删除' }}
           </button>
+        </div>
+      </div>
+
+      <!-- 只展开当前这一行的上传面板：任务中心里通常一次只处理一本书 -->
+      <div v-if="uploadFor === j.jobId" class="panel">
+        <label class="fld">
+          <span>网盘</span>
+          <select v-model.number="uploadDrive">
+            <option v-for="d in drives.filter((x) => x.status !== 'expired')" :key="d.id" :value="d.id">
+              {{ d.nickname || d.type }}（{{ d.type }}）
+            </option>
+          </select>
+        </label>
+        <label class="fld">
+          <span>目录</span>
+          <input v-model.trim="uploadDir" placeholder="BookSaver" />
+        </label>
+        <p class="hint">
+          目录不存在会自动建。同名文件夸克可能直接覆盖或拒绝，取决于账号策略。
+        </p>
+        <div class="panel-acts">
+          <AppButton size="sm" variant="primary" :disabled="uploading || !uploadDrive" @click="submitUpload(j)">
+            {{ uploading ? '提交中…' : '开始上传' }}
+          </AppButton>
+          <button class="link" type="button" @click="uploadFor = null">取消</button>
         </div>
       </div>
     </article>
@@ -471,5 +561,60 @@ h1 {
 .state p {
   font-size: var(--fz-body-s);
   margin: 0 0 var(--sp-3);
+}
+
+.panel {
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  background: var(--surface-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.fld {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.fld > span {
+  width: 3.2em;
+  flex: none;
+}
+
+.fld select,
+.fld input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: var(--fz-body-s);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-6);
+}
+
+.fld input:focus,
+.fld select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  line-height: 1.7;
+}
+
+.panel-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
 }
 </style>

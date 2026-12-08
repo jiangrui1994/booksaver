@@ -15,6 +15,7 @@ import (
 const (
 	JobTypeExport   = "export"
 	JobTypeTransfer = "transfer"
+	JobTypeUpload   = "upload"
 )
 
 // JobRow 是一条任务记录。
@@ -36,6 +37,15 @@ type JobRow struct {
 type ExportPayload struct {
 	BookSourceID int64  `json:"bookSourceId"`
 	Format       string `json:"format"` // txt | epub
+}
+
+// UploadPayload 是「把导出产物推到自己网盘」任务的入参。
+// 记 ExportJobID 而不是文件路径：产物按 job 号命名，路径由 api 层算，
+// 库里存路径只会多一份能对不上的真相。
+type UploadPayload struct {
+	ExportJobID int64  `json:"exportJobId"`
+	DriveID     int64  `json:"driveId"`
+	Dir         string `json:"dir"`
 }
 
 func (s *Store) CreateJob(ctx context.Context, jobType string, userID int64, payload any) (int64, error) {
@@ -137,7 +147,7 @@ func (s *Store) FailStaleJobs(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE jobs SET status = 'failed', error_code = 'INTERRUPTED',
 		       error_msg = '服务重启，任务中断', finished_at = ?
-		WHERE status IN ('queued','running') AND type IN (?, ?)`, time.Now().Unix(), JobTypeExport, JobTypeTransfer)
+		WHERE status IN ('queued','running') AND type IN (?, ?, ?)`, time.Now().Unix(), JobTypeExport, JobTypeTransfer, JobTypeUpload)
 	if err != nil {
 		return 0, err
 	}

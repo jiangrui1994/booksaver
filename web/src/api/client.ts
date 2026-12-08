@@ -481,6 +481,7 @@ export interface JobRow {
   toDir?: string
   driveType?: string
   shareTitle?: string
+  quick?: boolean
   fileName?: string
   fileSize?: number
   downloadUrl?: string
@@ -526,6 +527,36 @@ export function fetchJobs(limit = 20) {
 
 export function deleteJob(jobId: number) {
   return request<{ ok: boolean }>(`/api/v1/jobs/${jobId}`, { method: 'DELETE' })
+}
+
+/** 把导出产物推到自己的网盘（不经过浏览器下载再上传） */
+export function uploadExport(exportJobId: number, driveId: number, dir = 'BookSaver') {
+  return request<{ jobId: number; status: string; fileName: string; fileSize: number; dir: string }>(
+    `/api/v1/exports/${exportJobId}/upload`,
+    { method: 'POST', body: JSON.stringify({ driveId, dir }) }
+  )
+}
+
+export interface UploadJob {
+  jobId: number
+  status: 'queued' | 'running' | 'done' | 'failed'
+  progress: number
+  errorCode?: string
+  error?: string
+  result?: {
+    files?: number
+    names?: string[]
+    toDir?: string
+    driveType?: string
+    fileSize?: number
+    title?: string
+    quick?: boolean
+    fid?: string
+  }
+}
+
+export function fetchUpload(jobId: number) {
+  return request<UploadJob>(`/api/v1/uploads/${jobId}`)
 }
 
 /** 网盘账号（cookie 永不返回，只有体检结果） */

@@ -65,6 +65,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/exports", s.requireAuth(http.HandlerFunc(s.handleExportCreate)))
 	mux.Handle("GET /api/v1/exports/{id}", s.requireAuth(http.HandlerFunc(s.handleExportGet)))
 	mux.Handle("GET /api/v1/exports/{id}/file", s.requireAuth(http.HandlerFunc(s.handleExportDownload)))
+	mux.Handle("POST /api/v1/exports/{id}/upload", s.requireAuth(http.HandlerFunc(s.handleExportUpload)))
+	mux.Handle("GET /api/v1/uploads/{id}", s.requireAuth(http.HandlerFunc(s.handleUploadGet)))
 	mux.Handle("GET /api/v1/jobs", s.requireAuth(http.HandlerFunc(s.handleJobsList)))
 	mux.Handle("DELETE /api/v1/jobs/{id}", s.requireAuth(http.HandlerFunc(s.handleJobDelete)))
 

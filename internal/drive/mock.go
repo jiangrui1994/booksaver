@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,4 +94,44 @@ func mockKindOf(kind string) string {
 		return "mock"
 	}
 	return kind
+}
+
+// Upload 把文件真写到 data/mockdrive/<dir>/ 下，这样「上传成功」在硬盘上看得见。
+// 真盘那边是一堆分片请求，这里一步到位——但对外表现（fid/名称/大小）要一致，
+// 上层代码不需要知道是真是假。
+func (m *mock) Upload(ctx context.Context, req UploadRequest) (UploadResult, error) {
+	if req.Src == nil || req.Size <= 0 {
+		return UploadResult{}, errf(CodeUnknown, "文件是空的，没什么可上传的")
+	}
+	dir := filepath.Join(m.root, strings.TrimSpace(req.ToDir))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return UploadResult{}, errf(CodeUnknown, "建目录失败：%v", err)
+	}
+	dst := filepath.Join(dir, filepath.Base(req.Name))
+	f, err := os.Create(dst)
+	if err != nil {
+		return UploadResult{}, errf(CodeUnknown, "创建文件失败：%v", err)
+	}
+	n, err := io.Copy(f, req.Src)
+	cerr := f.Close()
+	if err != nil || cerr != nil {
+		return UploadResult{}, errf(CodeUnknown, "写入失败：%v", firstErr(err, cerr))
+	}
+	if req.Progress != nil {
+		req.Progress(100)
+	}
+	sum := sha1.Sum([]byte(req.Name))
+	return UploadResult{
+		FID:  "mock-" + hex.EncodeToString(sum[:6]),
+		Name: filepath.Base(req.Name),
+		Size: n,
+		Dir:  strings.TrimSpace(req.ToDir),
+	}, nil
+}
+
+func firstErr(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
 }

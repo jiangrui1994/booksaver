@@ -1,8 +1,8 @@
-// Package drive 是网盘转存的适配层。
+// Package drive 是网盘适配层。
 //
-// 目标很窄：把「一条分享链接」变成一个「自己账号里的目录」。
-// 不做上传、不做列举（那两件事每家网盘差异太大，且夸克的上传协议一直在变），
-// 只做 Check / Share / Save 三件事——正好覆盖「一键转存」。
+// 现在做两件事：把「一条分享链接」变成「自己账号里的目录」（Check/Share/Save），
+// 把「本地一个文件」推到「自己账号里的目录」（Upload）。
+// 不做列举和删除：每家网盘差异太大，产品上暂时也用不到，少一个能力就少一份长期维护。
 package drive
 
 import (
@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 )
@@ -46,6 +47,29 @@ type Provider interface {
 	Share(ctx context.Context, shareURL, passcode string) (Share, error)
 	// Save 把 fids 保存到 toDir（空字符串代表网盘根目录），返回实际保存的条目数。
 	Save(ctx context.Context, shareURL, passcode, toDir string, fids []string) (int, error)
+	// Upload 把本地文件推到 toDir（空字符串代表网盘根目录）。
+	Upload(ctx context.Context, req UploadRequest) (UploadResult, error)
+}
+
+// UploadRequest 是一次上传的入参。Src 必须是可 Seek 的：要先算 md5+sha1 换秒传，
+// 算完还得从头发一遍，用不可回退的 Reader 会把自己逼进「先落临时文件」的坑里。
+type UploadRequest struct {
+	Name     string
+	Mime     string
+	Size     int64
+	Src      io.ReadSeeker
+	ToDir    string
+	Progress func(percent int) // 可选，0-100
+}
+
+// UploadResult 是上传结果。Quick 为 true 表示命中秒传（服务端已有同 md5 文件，
+// 一个字节都没传上去），前端该说「秒传」而不是「上传成功」。
+type UploadResult struct {
+	FID   string
+	Name  string
+	Size  int64
+	Dir   string
+	Quick bool
 }
 
 // Error 带机器可读的 Code，前端据此给不同的引导文案，而不是一律「失败」。

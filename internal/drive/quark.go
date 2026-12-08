@@ -25,6 +25,10 @@ const quarkBase = "https://drive-pc.quark.cn"
 type quark struct {
 	cookie string
 	hc     *http.Client
+	// base 与 ossBase 只给测试用：把请求指向 httptest，不必真连夸克。
+	// 生产路径永远是常量 quarkBase 与 pre 返回的 OSS 域名。
+	base    string
+	ossBase string
 }
 
 func newQuark(cookie string) *quark {
@@ -32,6 +36,14 @@ func newQuark(cookie string) *quark {
 		cookie: strings.TrimSpace(cookie),
 		hc:     &http.Client{Timeout: 20 * time.Second},
 	}
+}
+
+// baseURL 让 call/uploadCall 在测试里也能打到本地假服务。
+func (q *quark) baseURL() string {
+	if q.base != "" {
+		return q.base
+	}
+	return quarkBase
 }
 
 func (q *quark) Type() string { return "quark" }
@@ -44,7 +56,7 @@ type quarkResp struct {
 }
 
 func (q *quark) call(ctx context.Context, method, path string, body any, out any) error {
-	u := quarkBase + path
+	u := q.baseURL() + path
 	if !strings.Contains(u, "?") {
 		u += "?pr=ucpro&fr=pc&uc_param_str="
 	} else {

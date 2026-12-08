@@ -107,6 +107,7 @@ const routes = {
   'source-debug': '/sources?debug=' + (process.env.SHOT_DEBUG_ID || '1213'),
   shelf: '/shelf',
   tasks: '/tasks',
+  'tasks-upload': '/tasks',
   'tasks-missing': '/tasks',
   drives: '/drives',
   shares: '/shares',
@@ -163,6 +164,17 @@ for (const name of shots) {
       expression: "document.querySelector('.toc-btn')?.click()"
     })
     await sleep(900)
+  }
+  // 任务中心：点「存网盘」展开上传面板（选网盘 + 目录）
+  if (key === 'tasks-upload') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '存网盘')?.click()"
+    })
+    await sleep(1200)
+    await send('Runtime.evaluate', {
+      expression: "document.querySelector('.panel')?.scrollIntoView({ block: 'center' })"
+    })
+    await sleep(500)
   }
   // 任务中心：展开第一个任务的缺章清单
   if (key === 'tasks-missing') {
