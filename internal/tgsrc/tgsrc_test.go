@@ -2,6 +2,7 @@ package tgsrc
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -151,5 +152,74 @@ func TestFetchPageChannelMissing(t *testing.T) {
 	c, _ := Client("", 5e9)
 	if _, err := FetchPage(context.Background(), c, srv.URL, "nope", 0); err == nil {
 		t.Fatal("404 应该报错")
+	}
+}
+
+// t.me 对受限频道会返回 200，但页面上没有任何消息节点，只有一段说明文字。
+// 这种情况以前一律报「私密频道」，用户没法判断到底是哪一类 —— 这里要求
+// 错误把页面原文带出来。
+const fixtureRestricted = `<html><head><title>Telegram: Contact @restricted</title></head><body>
+<div class="tgme_page_description">This channel can&#39;t be displayed because it was used to spread pornographic content.</div>
+</body></html>`
+
+func TestParsePageKeepsNoticeWhenNoPosts(t *testing.T) {
+	p, err := ParsePage("restricted", strings.NewReader(fixtureRestricted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Posts) != 0 {
+		t.Fatalf("受限页面不该解析出帖子：%+v", p.Posts)
+	}
+	if !strings.Contains(p.Notice, "can't be displayed") {
+		t.Fatalf("页面提示没抽出来：%q", p.Notice)
+	}
+}
+
+func TestFetchPageNoPreviewCarriesNotice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(fixtureRestricted))
+	}))
+	defer srv.Close()
+	c, _ := Client("", 5e9)
+	_, err := FetchPage(context.Background(), c, srv.URL, "restricted", 0)
+	if err == nil {
+		t.Fatal("抓不到帖子时应该报错")
+	}
+	if !errors.Is(err, ErrNoPreview) {
+		t.Fatalf("应该是 ErrNoPreview，实际 %v", err)
+	}
+	var ne *NoPreviewError
+	if !errors.As(err, &ne) {
+		t.Fatalf("应该是 *NoPreviewError，实际 %T", err)
+	}
+	if ne.Channel != "restricted" || !strings.Contains(ne.Notice, "can't be displayed") {
+		t.Fatalf("错误里没带上频道或页面提示：%+v", ne)
+	}
+}
+
+// t.me 对没有网页预览的频道会 302 到频道主页；client 跟随重定向后，
+// 只有最终地址还能证明「这不是预览页」。真实环境里的私密频道就走这条。
+func TestFetchPageBouncedToChannelPage(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/s/bounced", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/bounced", http.StatusFound)
+	})
+	mux.HandleFunc("/bounced", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html><head><title>Telegram: Contact @bounced</title></head><body></body></html>`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c, _ := Client("", 5e9)
+	_, err := FetchPage(context.Background(), c, srv.URL, "bounced", 0)
+	var ne *NoPreviewError
+	if !errors.As(err, &ne) {
+		t.Fatalf("应该是 *NoPreviewError，实际 %v", err)
+	}
+	if !ne.Bounced {
+		t.Fatalf("被 302 到频道主页时应标记 Bounced：%+v", ne)
+	}
+	if ne.Notice != "Telegram: Contact @bounced" {
+		t.Fatalf("没有从 <title> 兜底取提示：%q", ne.Notice)
 	}
 }

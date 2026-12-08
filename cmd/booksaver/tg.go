@@ -166,6 +166,12 @@ func resolveTGTargets(ctx context.Context, st *store.Store, f tgFlags) ([]store.
 		if name == "" {
 			return nil, fmt.Errorf("频道名不对: %s", raw)
 		}
+		// --dry-run 承诺「只抓不写」。以前这里照样 Upsert，探一次陌生频道
+		// 就在库里留下一条垃圾记录，跟承诺不符。
+		if f.dryRun {
+			out = append(out, store.TGChannel{Channel: name, Enabled: true})
+			continue
+		}
 		c, err := st.UpsertTGChannel(ctx, name, "cli")
 		if err != nil {
 			return nil, err

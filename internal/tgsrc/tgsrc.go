@@ -38,6 +38,35 @@ var (
 	ErrNoPreview       = errors.New("这个频道看不到公开预览页")
 )
 
+// NoPreviewError 表示 /s/ 页面能打开，但拿不到任何带文字的帖子。
+//
+// 这条错误以前一律说成「私密频道」，其实至少四种情况都会走到这里：
+// 频道真是私有的、频道被 Telegram 限制展示、频道里只发图片视频、
+// 或者名字写错了拿到的是通用提示页。Notice 存页面上的原文，
+// 让用户能从提示里自己判断是哪一种，而不是猜。
+type NoPreviewError struct {
+	Channel string
+	Notice  string
+	// Bounced 表示 /s/<name> 被 t.me 302 到了频道主页 —— 这类频道压根没有
+	// 网页预览，和「预览页能开但帖子里没文字」是两回事。
+	Bounced bool
+}
+
+func (e *NoPreviewError) Error() string {
+	var b strings.Builder
+	b.WriteString("看不到公开预览页")
+	if e.Bounced {
+		b.WriteString("（/s/ 被跳到频道主页）")
+	}
+	if e.Notice != "" {
+		b.WriteString("（页面提示：" + e.Notice + "）")
+	}
+	return b.String()
+}
+
+// Is 让 errors.Is(err, ErrNoPreview) 继续成立，老的调用方不用改。
+func (e *NoPreviewError) Is(target error) bool { return target == ErrNoPreview }
+
 // Post 是频道里的一条消息。
 type Post struct {
 	Channel string
@@ -50,7 +79,10 @@ type Post struct {
 type Page struct {
 	Channel string
 	Title   string
-	Posts   []Post
+	// Notice 是页面上能看到的提示原文。抓不到帖子时它往往就是原因
+	// （「This channel can't be displayed…」「If you have Telegram…」）。
+	Notice string
+	Posts  []Post
 }
 
 // Link 是从帖子里抽出来的一条分享（还没入库）。
@@ -117,8 +149,16 @@ func FetchPage(ctx context.Context, c *http.Client, base, channel string, before
 	if err != nil {
 		return nil, err
 	}
+	// t.me 对没有网页预览的频道会把 /s/<name> 302 到频道主页 /<name>，
+	// http.Client 默认跟随重定向，最终地址是唯一还留着证据的地方。
+	bounced := false
+	if resp.Request != nil && resp.Request.URL != nil {
+		final := strings.TrimRight(resp.Request.URL.Path, "/")
+		preview := "/s/" + channel
+		bounced = final != preview && !strings.HasPrefix(final, "/s/")
+	}
 	if len(p.Posts) == 0 {
-		return p, ErrNoPreview
+		return p, &NoPreviewError{Channel: channel, Notice: p.Notice, Bounced: bounced}
 	}
 	return p, nil
 }
@@ -127,6 +167,8 @@ var (
 	selMessage   = cascadia.MustCompile(`.tgme_widget_message`)
 	selText      = cascadia.MustCompile(`.tgme_widget_message_text`)
 	selTitle     = cascadia.MustCompile(`.tgme_channel_info_header_title`)
+	selNotice    = cascadia.MustCompile(`.tgme_page_description, .tgme_page_extra`)
+	selTitleTag  = cascadia.MustCompile(`title`)
 	selTime      = cascadia.MustCompile(`time`)
 	selTimeBlock = cascadia.MustCompile(`.tgme_widget_message_date`)
 )
@@ -141,6 +183,16 @@ func ParsePage(channel string, r io.Reader) (*Page, error) {
 	p := &Page{Channel: channel}
 	if n := cascadia.Query(doc, selTitle); n != nil {
 		p.Title = strings.TrimSpace(textOf(n))
+	}
+	// 页面提示：受限/不存在时 t.me 会把原因写在 .tgme_page_description，
+	// 再兜一层 <title>（「Telegram: Contact @xxx」），保证诊断信息不为空。
+	if n := cascadia.Query(doc, selNotice); n != nil {
+		p.Notice = truncate(strings.TrimSpace(textOf(n)), 140)
+	}
+	if p.Notice == "" {
+		if n := cascadia.Query(doc, selTitleTag); n != nil {
+			p.Notice = truncate(strings.TrimSpace(textOf(n)), 140)
+		}
 	}
 	for _, m := range cascadia.QueryAll(doc, selMessage) {
 		post := Post{Channel: channel}
@@ -262,6 +314,15 @@ func Collect(ctx context.Context, c *http.Client, channel string, opt Options) (
 		before = minID
 	}
 	return res, nil
+}
+
+// truncate 按字符截断，别把多字节的汉字切一半。
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return strings.TrimSpace(string(r[:n])) + "…"
 }
 
 // textOf 把一段 HTML 的正文抽成纯文本，<br> 转成换行。

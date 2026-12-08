@@ -247,9 +247,15 @@ onMounted(() => {
           <p class="r-sub">
             <span>{{ c.lastSyncAt ? '上次 ' + fmtTime(c.lastSyncAt) : '还没同步过' }}</span>
             <span v-if="c.lastFound">· 发现 {{ c.lastFound }} 条</span>
-            <span v-if="c.lastStatus" class="st" :class="{ bad: c.lastStatus.startsWith('error') }">
-              {{ c.lastStatus }}
-            </span>
+            <!-- 失败原因越长越该能看全：列表里只放一行，鼠标悬停给全文。 -->
+            <span
+              v-if="c.lastStatus"
+              class="st"
+              :class="{ bad: c.lastStatus.startsWith('error') }"
+              :title="c.lastStatus"
+            >
+              {{ c.lastStatus }}</span
+            >
           </p>
         </div>
         <div class="r-acts">

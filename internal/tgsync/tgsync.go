@@ -6,8 +6,10 @@ package tgsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -118,10 +120,58 @@ func Friendly(err error) string {
 	switch {
 	case strings.Contains(s, "连不上"):
 		return s + "（如果本机访问不了 t.me，请设置 BOOKSAVER_TG_PROXY 指向可用代理后重启）"
+	case errors.Is(err, tgsrc.ErrNoPreview):
+		return explainNoPreview(err)
 	case strings.Contains(s, "频道不存在"):
 		return "频道不存在或没有公开预览页：确认名字拼对了，且它是公开频道"
-	case strings.Contains(s, "看不到公开预览页"):
+	}
+	return s
+}
+
+// explainNoPreview 把「页面打不开或抓不到帖」这团模糊情况分开说：
+// 受限频道、没有网页预览、只有图片视频，处理方式完全不同。
+func explainNoPreview(err error) string {
+	var ne *tgsrc.NoPreviewError
+	if !errors.As(err, &ne) || (ne.Notice == "" && !ne.Bounced) {
 		return "这个频道没有公开预览页：私密频道/邀请链接频道抓不到，只能在分享库里手工导入"
+	}
+	low := strings.ToLower(ne.Notice)
+	if strings.Contains(low, "can't be displayed") || strings.Contains(low, "cannot be displayed") {
+		return "频道被 Telegram 限制了网页展示（页面提示：" + ne.Notice + "）。这类频道网页端看不到内容，抓不了，只能把里面的分享链接手工贴进「分享库」。"
+	}
+	// 「If you have Telegram, you can contact @x right away」是 t.me 对
+	// 不存在的用户名给的标准提示，和「频道存在但没开预览」要分开说。
+	if strings.Contains(low, "if you have telegram") {
+		return "t.me 上找不到这个频道（页面只有标准的「用 Telegram 联系」提示）：名字多半写错了，检查拼写，去掉 @ 和 https://t.me/ 前缀再试。"
+	}
+	// 落地页写着「95 members, 2 online」说明频道确实存在，只是没开放预览。
+	if membersNotice.MatchString(ne.Notice) {
+		return "频道是存在的（页面显示「" + ne.Notice + "」），但它没有开启公开网页预览，所以抓不到帖子：多半是私有群/频道，或管理员关掉了公开链接。这类只能把分享链接手工贴进「分享库」。"
+	}
+	if ne.Bounced {
+		return "t.me 把 /s/" + ne.Channel + " 跳转到了频道主页，说明这个频道没有开启网页预览（" + bounceHint(ne.Notice) + "）。常见原因：私有频道或邀请链接、被封禁/限制展示、名字写错。私有频道只能把分享链接手工贴进「分享库」。"
+	}
+	return "这个频道抓不到带文字的帖子（页面提示：" + dash(ne.Notice) + "）。可能是频道里只有图片和视频，或最近这些帖子确实没有文字。"
+}
+
+// membersNotice 匹配 t.me 频道主页上那句「95 members, 2 online」。
+var membersNotice = regexp.MustCompile(`^\d[\d,]*\s(member|subscriber)`)
+
+// bounceHint 给被跳转的频道补一句人话：落地页往往只有一个 @handle，
+// 直接当「页面提示」念出来（页面提示：@xxx）显得莫名其妙。
+func bounceHint(notice string) string {
+	if notice == "" {
+		return "落地页没有任何内容"
+	}
+	if strings.HasPrefix(notice, "@") && !strings.Contains(notice, " ") {
+		return "落地页只显示它自己 " + notice
+	}
+	return "页面提示：" + notice
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "无"
 	}
 	return s
 }
