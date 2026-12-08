@@ -2,7 +2,7 @@
 
 自托管的小说聚合搜索与阅读服务。一条搜索同时查 Legado 书源、电报频道和网盘分享，读完可以直接导出 EPUB / TXT，或转存到自己的网盘。
 
-> 状态：M0 骨架。登录、多用户、搜索编排与 SSE 链路已通；书源引擎、阅读器、网盘转存在 M1–M3 依次落地。
+> 状态：M3 已落地。多源聚合搜索、在线阅读、TXT/EPUB 导出、夸克转存、网盘分享库、Telegram 公开频道抓取都可用；L2（JS 规则书源）、更多网盘、上传自有文件到网盘还在做。
 
 ## 为什么做这个
 
@@ -29,24 +29,43 @@
 
 ## 快速开始
 
-> 当前仓库位于 `D:\xiaohongshu\books\booksaver`，产品与技术文档在同一父目录，书库目录是 `D:\xiaohongshu\books\library`。
+```bash
+git clone https://github.com/jiyueji/booksaver.git
+cd booksaver
+```
 
 ### 本地开发
 
-需要 Go 1.24+ 与 Node 20+。
+需要 Go 1.26+ 与 Node 20+。前端要先编出来，后端用 `go:embed` 打包，所以顺序是「先前端、后后端」。
 
 ```bash
-# 后端
-cp .env.example .env          # 填 BOOKSAVER_SECRET 与管理员密码
-go run ./cmd/booksaver serve
-
-# 前端（另开终端）
+# 1. 编前端（输出到 internal/web/dist）
 cd web
-npm install
-npm run dev                   # http://localhost:5173，自动代理到 8080
+npm ci
+npm run build
+cd ..
+
+# 2. 编后端
+cp .env.example .env          # 填 BOOKSAVER_SECRET 与管理员密码
+go build -trimpath -o bin/booksaver ./cmd/booksaver
+./bin/booksaver serve
+
+# 或者开发模式：前端热更新（另开终端）
+cd web && npm run dev         # http://localhost:5173，自动代理到 8080
 ```
 
 首次启动会用 `BOOKSAVER_ADMIN_USER` / `BOOKSAVER_ADMIN_PASSWORD` 创建管理员；两个都留空时，可以打开页面走 `/api/v1/setup` 初始化。
+
+### 第一次用，书源从哪来
+
+这个仓库**只发引擎，不发书源清单** —— 书源是用户自己配置的来源，分发它们等于分发别人的抓取规则与站点地址。你需要的是一份 Legado 书源 JSON，然后导进来：
+
+1. **拿 JSON**：Legado（开源阅读 App）生态里社区长期在维护书源合集，GitHub 上有若干公开仓库整理成单个 `.json` 文件（关键字 `legado 书源`）；也可以从别人分享的订阅链接、群里发的附件里拿。文件形态是「一组对象」或「单个对象」，本项目的导入器两种都吃。
+2. **导入**：登录后进「来源」页，三种入口任选 —— 上传文件（≤64MB）、填远程 URL（≤96MB）、直接贴文本。导入时按规则自动评级成 `l1`（纯选择器，能跑）/ `needs_js`（含 JS 规则，暂时跑不了）/ `incomplete`（四段规则不全）。
+3. **体检**：点「规则体检」，用真实关键词批量试源，看哪些源真能搜出书。这一步比「站点可达」有用得多 —— 站点活着但规则失配的源很多，体检之后只留能出结果的。
+4. **补充来源**：网盘分享和电报频道是另外两条腿。「分享库」里粘贴夸克分享链接（每行 `书名 | 链接 | 提取码`）；「来源」页可以登记公开电报频道（`t.me/s/频道名`），点同步或跑 `booksaver tgsync` 把里面的分享链接灌进分享库。
+
+经验值：一份 2000 多条源的主流合集里，纯选择器能跑的约占一半，其余依赖 JS 规则（L2，未实现）。所以别指望全绿，留 20–80 条健康的源就足够日常找书。
 
 ### Docker
 
@@ -101,6 +120,14 @@ booksaver user add ops --password 'new-password' --role user
 ```
 
 密码规则：8–128 字节；`passwd` 会在同一事务里把该用户的 refresh token 全部置为 revoked，避免旧会话继续续期。
+
+## 设计与文档
+
+- [产品文档](docs/产品文档.md) —— 定位、用户与场景、功能全景、M0–M5 路线图与验收口径
+- [技术设计](docs/技术设计.md) —— 架构、数据模型、Legado 规则引擎、缓存与并发、网盘转存链路
+- [UI 设计规范](docs/UI设计规范.md) —— 版式、色彩、组件与阅读器交互
+
+docs 里是设计与决策记录，实现跑在文档前面时以代码为准。
 
 ## 目录结构
 
