@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config 全部来自环境变量，容器里无需配置文件。
@@ -27,6 +28,9 @@ type Config struct {
 	// TGProxy 是抓 t.me 用的 HTTP 代理（如 http://127.0.0.1:7890）。
 	// 墙内直连必然超时，这不是可选项，是地域前提。
 	TGProxy string
+	// TGInterval > 0 时服务进程自己定时抓频道（替代外部 crontab）。
+	// 0 表示只在页面/CLI 手动触发。
+	TGInterval time.Duration
 }
 
 const devSecret = "dev-insecure-secret-change-me-32bytes!"
@@ -44,6 +48,7 @@ func Load() (*Config, error) {
 		DriveMock:     envBool("BOOKSAVER_DRIVE_MOCK", false),
 		TGBase:        env("BOOKSAVER_TG_BASE", "https://t.me"),
 		TGProxy:       os.Getenv("BOOKSAVER_TG_PROXY"),
+		TGInterval:    envDuration("BOOKSAVER_TG_SYNC_INTERVAL", 0),
 	}
 	if c.Secret == "" {
 		c.Secret = devSecret
@@ -72,4 +77,19 @@ func envBool(k string, def bool) bool {
 		return def
 	}
 	return b
+}
+
+// envDuration 读时长配置，写成 30m / 6h / 1h30m 都行。
+// 写错不当致命错误：日志提醒一句、按默认（通常是关闭）处理，服务照常起。
+func envDuration(k string, def time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		slog.Warn("时长配置看不懂，已按默认处理", "key", k, "value", v)
+		return def
+	}
+	return d
 }

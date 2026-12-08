@@ -3,13 +3,19 @@ import { computed } from 'vue'
 import { KeepAlive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import HealthBar from './components/HealthBar.vue'
-import { getUser, setToken, setUser } from './api/client'
+import { getToken, getUser, setToken, setUser } from './api/client'
 
 const router = useRouter()
 const route = useRoute()
 // 阅读页要沉浸式：藏掉全站导航，把整屏留给正文
 const isReader = computed(() => route.name === 'reader')
 const isAdmin = computed(() => getUser()?.role === 'admin')
+// 登录页不该带导航和「退出」：上一版在未登录时也照常显示，
+// 点哪个都会被打回登录页，看起来像坏了。
+const loggedIn = computed(() => {
+  void route.fullPath // 跟着路由重算，登录/退出都会换路由
+  return !!getToken()
+})
 
 function logout() {
   setToken('')
@@ -20,7 +26,7 @@ function logout() {
 
 <template>
   <div class="shell">
-    <header v-if="!isReader" class="nav">
+    <header v-if="!isReader && loggedIn" class="nav">
       <div class="nav-inner">
         <RouterLink class="brand" to="/">
           <span class="brand-mark">书</span>

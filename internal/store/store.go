@@ -20,6 +20,18 @@ var migrationsFS embed.FS
 
 var ErrNotFound = errors.New("not found")
 
+// ErrUserExists 让上层能把「用户名被占」翻成 409，而不是一句笼统的 DB 错误。
+var ErrUserExists = errors.New("用户名已存在")
+
+// isUniqueViolation 判断唯一键冲突。现代 sqlite 驱动的错误文本里带
+// "UNIQUE constraint failed"，用它比引驱动私有类型更省事。
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
 type Store struct {
 	db *sql.DB
 }
@@ -151,6 +163,9 @@ func (s *Store) CreateUser(ctx context.Context, username, hash, role string) (*U
 		`INSERT INTO users (username, password_hash, role, status, created_at) VALUES (?, ?, ?, 'active', ?)`,
 		username, hash, role, now)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrUserExists
+		}
 		return nil, err
 	}
 	id, _ := res.LastInsertId()

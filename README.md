@@ -86,6 +86,7 @@ docker compose up -d --build
 | `BOOKSAVER_ADMIN_USER` | `admin` | 初始管理员用户名 |
 | `BOOKSAVER_ADMIN_PASSWORD` | 空 | 初始管理员密码，创建后可从环境变量移除 |
 | `BOOKSAVER_ALLOW_REGISTER` | `false` | 是否开放公开注册；关闭时只能走邀请码 |
+| `BOOKSAVER_TG_SYNC_INTERVAL` | 空（关闭） | 服务自己定时抓频道的间隔，如 `6h`、`30m`；不填就只手动同步 |
 | `BOOKSAVER_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `BOOKSAVER_WEB_DIR` | 空 | 开发时指向 `web/dist` 用磁盘前端，生产走内嵌 |
 | `BOOKSAVER_TG_BASE` | `https://t.me` | 频道预览页根地址；测试可指向本地假站 |
@@ -99,6 +100,19 @@ booksaver migrate       # 只跑迁移
 booksaver healthcheck   # 探活，容器 HEALTHCHECK 用
 booksaver version
 ```
+
+### 开号给别人（邀请码）
+
+注册默认是关的（`BOOKSAVER_ALLOW_REGISTER=false`），但**不是只能管理员手动建号**：发一个邀请码，对方在登录页选「有邀请码？用邀请码注册」即可。
+
+```bash
+booksaver invite                     # 生成 1 个永久码
+booksaver invite --count 3 --expires 72h   # 3 个，72 小时内有效（支持 24h / 168h）
+booksaver invite --list              # 看哪些码还在、谁用掉的
+booksaver invite --revoke ABCD-EFGH  # 删掉一个没用过的码（用过的保留作记录）
+```
+
+码是 8 位、4-4 分组（如 `9SG4-AJZB`），字母表里没有 `0/1/I/O`——这码要被人手抄或转述，长得像的字符只会制造「明明是对的却说无效」。抄成小写、少个连字符、多个空格都能认出来。占码和建号在同一个事务里：用户名被占时码自动还回去，不会白烧。
 
 ### 用户管理（不用起 HTTP 服务）
 
@@ -132,9 +146,10 @@ docs 里是设计与决策记录，实现跑在文档前面时以代码为准。
 ## 目录结构
 
 ```
-cmd/booksaver/         入口与子命令（serve / migrate / user / healthcheck）
+cmd/booksaver/         入口与子命令（serve / migrate / user / invite / tgsync / healthcheck）
 internal/config/       环境变量装载与校验
-internal/store/        SQLite 连接、迁移、用户/书源/阅读数据仓储
+internal/store/        SQLite 连接、迁移、用户/邀请码/书源/阅读数据仓储
+internal/sched/        进程内定时器（现在只挂频道同步）
 internal/auth/         argon2id 口令、JWT 签发校验
 internal/api/          路由、中间件、统一响应、搜索编排、阅读接口、封面代理
 internal/source/legado 书源解析、静态评级、规则引擎、四段抓取
@@ -160,7 +175,8 @@ scripts/               开发期脚本：截图、书源统计
 - **目录/正文分页**：`nextTocUrl` / `nextContentUrl` 都支持，含 Legado 旧式定位前缀（`text.` / `class.` / `id.` / `tag.`）。库里 2302 条源中 517 条用目录分页、703 条用正文分页——不支持时只会抓第一页且不报错。实测笔趣阁8 的《诡秘之主》目录由 50 章变 1454 章。
 - **坏章自动后跳**：首章是公告导致正文为空、或站点漏章 404 时，自动往后最多试 8 章，返回实际章节并在阅读器顶部提示；全失败时把每章原因列出来。
 - **任务中心**：`/tasks` 一页看全部导出任务——分类筛选、实时进度、**共 1454 章 / 写入 1449 / 缝合 3 / 仍缺 2** 这样的明细、缺章标题可展开、下载、再导一次、删除（连文件一起清）。关页面不打断，有任务在跑才轮询。
-- **Telegram 频道抓取**：登记公开频道名（`t.me/s/频道名`），点一下或 `booksaver tgsync` 就把最近的分享链接灌进分享库；只抓网页预览、不存任何凭据，私密频道/邀请链接抓不到（UI 上直说）。按 `last_post_id` 增量同步，重跑不会重复抽老帖；失败也落状态，页面能看到「上次为什么没成功」。墙内需要 `BOOKSAVER_TG_PROXY`。
+- **Telegram 频道抓取**：登记公开频道名（`t.me/s/频道名`），点一下或 `booksaver tgsync` 就把最近的分享链接灌进分享库；只抓网页预览、不存任何凭据，私密频道/邀请链接抓不到（UI 上直说）。按 `last_post_id` 增量同步，重跑不会重复抽老帖；失败也落状态，页面能看到「上次为什么没成功」，并带上 t.me 的页面原文（「95 members, 2 online」「This channel can't be displayed…」）来区分是私有、被限制、还是名字写错。墙内需要 `BOOKSAVER_TG_PROXY`。设 `BOOKSAVER_TG_SYNC_INTERVAL=6h` 后服务自己定时抓，不必再配 crontab。
+- **多用户与开号**：邀请码注册（`booksaver invite` 生成，登录页凭码注册）；邀请码一次性、可设有效期，占码和建号在一个事务里完成，用户名冲突会把码还回来。开放注册可用 `BOOKSAVER_ALLOW_REGISTER=true` 一把打开。
 - **网盘分享库**：频道/群里转的夸克链接贴进「分享库」就变成了可搜索的源——搜索时和书源并联，书名对得上就合成一张卡：左边在线阅读，右边一键转存。导入支持每行 `书名 | 链接 | 提取码`、一行一个链接、或 JSON 数组，收不了的行会告诉你为什么。
 - **网盘转存（夸克）**：绑定自己的夸克账号（Cookie AES-GCM 加密落库，接口只回昵称/容量，永不回传 Cookie），粘贴分享链接 + 提取码就能转存到指定目录（不存在自动建）。**转之前可以先预览分享里有什么，勾选要转的条目**，不再整包瞎转；分享列表会自动翻页（最多 500 条）。同账号请求串行 + 400–1100ms 抖动 + 日上限 20 次，宁可慢也不喂风控。`save` 之后会等夸克的任务真的跑完才报成功；失败按 Cookie 过期 / 需要提取码 / 分享失效 / 限流 / 空间不足 / 网络分别给不同提示。没有 Cookie 也能用 `BOOKSAVER_DRIVE_MOCK=1` 跑通整条链路（写 `data/mockdrive/`）。
 - **来源分流**：找书页结果按「全部源 / Legado 书源 / 网盘资源 / 电报频道」分成四个 tab，每个 tab 带条数、空的那类自动灰掉；切 tab 只做过滤不重新抓取，所以是瞬时的。某类没有结果时说清楚原因（比如「这本书只有书源，没有可转存的链接」），而不是留一片白。
@@ -181,9 +197,9 @@ node scripts/analyze-sources.mjs ./testdata/legado-sample/b778fe6b.json
 - **M0** 骨架：多用户登录、SQLite 迁移、搜索 SSE 通道、前端壳 ✅
 - **M1** 书源引擎：导入与体检 ✅、L1 规则引擎 ✅、聚合搜索 ✅、规则体检与单源调试 ✅
 - **M2** 阅读：目录/正文接口与缓存 ✅、沉浸式阅读器 v1 ✅、书架与进度 ✅、噪声规则库与 PWA（进行中）
-- **M3** 拿得走：TXT/EPUB 导出 ✅、缺章缝合 ✅、任务中心 ✅、夸克分享转存 ✅（含预览勾选、翻页、账号节流）、网盘分享库并入搜索 ✅、Telegram 频道抓取（公开预览页 + CLI + 增量游标）✅、上传自有文件到网盘（下一步）
+- **M3** 拿得走：TXT/EPUB 导出 ✅、缺章缝合 ✅、任务中心 ✅、夸克分享转存 ✅（含预览勾选、翻页、账号节流）、网盘分享库并入搜索 ✅、Telegram 频道抓取（公开预览页 + CLI + 增量游标 + 进程内定时）✅、邀请码注册 ✅、上传自有文件到网盘（下一步）
 - **M4** 电报频道：频道索引 ✅、消息解析 ✅（公开预览页方案，见 `internal/tgsrc`）；资源嗅探（帖子附件/多文件索引）未做
-- **M5** 兼容性扩展：Legado L2（JS 规则）、更多网盘、邀请与配额后台
+- **M5** 兼容性扩展：Legado L2（JS 规则）、更多网盘、配额后台
 
 ## 免责声明
 

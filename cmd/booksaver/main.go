@@ -15,7 +15,10 @@ import (
 	"github.com/booksaver/booksaver/internal/api"
 	"github.com/booksaver/booksaver/internal/auth"
 	"github.com/booksaver/booksaver/internal/config"
+	"github.com/booksaver/booksaver/internal/sched"
 	"github.com/booksaver/booksaver/internal/store"
+	"github.com/booksaver/booksaver/internal/tgsrc"
+	"github.com/booksaver/booksaver/internal/tgsync"
 	"github.com/booksaver/booksaver/internal/web"
 )
 
@@ -53,8 +56,10 @@ func main() {
 		os.Exit(runUser(args))
 	case "tgsync":
 		os.Exit(runTGSync(args))
+	case "invite":
+		os.Exit(runInvite(args))
 	default:
-		fmt.Fprintf(os.Stderr, "未知子命令: %s（可用: serve / migrate / user / tgsync / healthcheck / version）\n", cmd)
+		fmt.Fprintf(os.Stderr, "未知子命令: %s（可用: serve / migrate / user / invite / tgsync / healthcheck / version）\n", cmd)
 		os.Exit(2)
 	}
 }
@@ -101,12 +106,17 @@ func runServe() error {
 	}
 	defer st.Close()
 
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
 	if err := bootstrapAdmin(ctx, cfg, st); err != nil {
 		return err
+	}
+	// 内置定时抓频道：很多自托管环境没有 crontab，靠文档让人自己配等于没人配。
+	if cfg.TGInterval > 0 {
+		go runTGScheduler(ctx, cfg, st)
 	}
 	// 导出任务只在进程内跑，重启后残留的 queued/running 一律标失败，别留假进度
 	if n, err := st.FailStaleJobs(ctx); err != nil {
@@ -148,6 +158,37 @@ func runServe() error {
 	defer cancel()
 	slog.Info("正在关闭")
 	return srv.Shutdown(shutdownCtx)
+}
+
+// runTGScheduler 在服务进程里定时抓频道。它跟着 ctx 一起退出，
+// 所以 Ctrl-C / SIGTERM 时不会留下半截任务。
+func runTGScheduler(ctx context.Context, cfg *config.Config, st *store.Store) {
+	client, err := tgsrc.Client(cfg.TGProxy, 30*time.Second)
+	if err != nil {
+		slog.Warn("定时抓频道没启动：创建 HTTP 客户端失败", "err", err)
+		return
+	}
+	r := &tgsync.Runner{St: st, Client: client, Base: cfg.TGBase}
+	sched.Run(ctx, []sched.Job{{
+		Name:     "tgsync",
+		Interval: cfg.TGInterval,
+		Run: func(c context.Context) error {
+			reps := r.All(c, 2)
+			found, failed := 0, 0
+			for _, rep := range reps {
+				found += rep.Found
+				if len(rep.Errors) > 0 {
+					failed++
+				}
+			}
+			slog.Info("频道同步结束", "channels", len(reps), "found", found, "failed", failed)
+			if len(reps) > 0 && failed == len(reps) {
+				// 全挂通常是代理或 t.me 不通，值得 warn 一次让人看见
+				return fmt.Errorf("%d 个频道全部失败", failed)
+			}
+			return nil
+		},
+	}}, slog.Default())
 }
 
 func bootstrapAdmin(ctx context.Context, cfg *config.Config, st *store.Store) error {

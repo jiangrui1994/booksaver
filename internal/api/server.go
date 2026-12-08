@@ -44,6 +44,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("POST /api/v1/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
+	mux.HandleFunc("GET /api/v1/auth/register/mode", s.handleRegisterMode)
+	mux.Handle("POST /api/v1/invites", s.requireAdmin(s.handleInviteCreate))
+	mux.Handle("GET /api/v1/invites", s.requireAdmin(s.handleInviteList))
+	mux.Handle("DELETE /api/v1/invites/{id}", s.requireAdmin(s.handleInviteDelete))
 	mux.Handle("GET /api/v1/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
 	mux.Handle("GET /api/v1/search", s.requireAuth(http.HandlerFunc(s.handleSearch)))
 

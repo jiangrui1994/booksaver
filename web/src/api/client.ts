@@ -81,6 +81,46 @@ export function setup(username: string, password: string) {
   })
 }
 
+export interface RegisterMode {
+  allowRegister: boolean
+  needInvite: boolean
+}
+
+// 登录页要先知道「敞开注册」还是「必须有邀请码」，才知道画不画那个输入框。
+export function registerMode() {
+  return request<RegisterMode>('/api/v1/auth/register/mode')
+}
+
+export function register(username: string, password: string, invite: string) {
+  return request<LoginResp>('/api/v1/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ username, password, invite })
+  })
+}
+
+export interface InviteItem {
+  id: number
+  code: string
+  createdAt: number
+  expiresAt?: number
+  usedBy?: number
+}
+
+export function listInvites() {
+  return request<{ items: InviteItem[]; unused: number }>('/api/v1/invites')
+}
+
+export function createInvites(count: number, expiresHours: number) {
+  return request<{ items: InviteItem[] }>('/api/v1/invites', {
+    method: 'POST',
+    body: JSON.stringify({ count, expiresHours })
+  })
+}
+
+export function deleteInvite(id: number) {
+  return request<{ ok: boolean }>(`/api/v1/invites/${id}`, { method: 'DELETE' })
+}
+
 export interface SearchBook {
   key: string
   title: string

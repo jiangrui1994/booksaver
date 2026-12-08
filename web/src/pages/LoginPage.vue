@@ -1,34 +1,82 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
-import { login, setup, setToken, setUser, ApiError } from '../api/client'
+import {
+  login,
+  setup,
+  register,
+  registerMode,
+  setToken,
+  setUser,
+  ApiError,
+  type RegisterMode
+} from '../api/client'
 
 const router = useRouter()
 const username = ref('')
 const password = ref('')
+const invite = ref('')
 const busy = ref(false)
 const error = ref('')
-const firstRun = ref(false)
+// 三种形态共用一个表单：登录 / 首次初始化 / 邀请码注册
+const mode = ref<'login' | 'setup' | 'register'>('login')
+const regConf = ref<RegisterMode | null>(null)
+
+// 后端说「开放注册或需要邀请码」才显示注册入口。
+// 拿不到就当作没开——多画一个点进去必然失败的按钮比不画更糟。
+const canRegister = computed(() => !!regConf.value)
+
+const title = computed(() =>
+  mode.value === 'setup' ? '创建管理员账号' : mode.value === 'register' ? '用邀请码注册' : '登录'
+)
+
+const hint = computed(() =>
+  mode.value === 'setup'
+    ? '这是系统的第一次启动。'
+    : mode.value === 'register'
+      ? regConf.value?.needInvite
+        ? '自托管实例，注册需要管理员给的邀请码。'
+        : '这个实例开放注册。'
+      : '自托管实例，账号由管理员发放。'
+)
+
+onMounted(async () => {
+  try {
+    regConf.value = await registerMode()
+  } catch {
+    regConf.value = null
+  }
+})
 
 async function submit() {
   if (busy.value) return
   error.value = ''
   busy.value = true
   try {
-    const resp = firstRun.value
-      ? await setup(username.value, password.value)
-      : await login(username.value, password.value)
+    const resp =
+      mode.value === 'register'
+        ? await register(username.value, password.value, invite.value)
+        : mode.value === 'setup'
+          ? await setup(username.value, password.value)
+          : await login(username.value, password.value)
     setToken(resp.token)
     setUser(resp.user)
     router.push({ name: 'search' })
   } catch (e) {
-    const msg = e instanceof ApiError ? e.message : '登录失败'
-    if (msg.includes('setup') || msg.includes('初始化')) firstRun.value = true
+    const msg = e instanceof ApiError ? e.message : '操作失败'
+    // 两种「状态不对」的错误可以顺手把人送到正确的表单：
+    // 已经初始化过还点初始化 → 回登录；邀请码被用掉 → 留在原表单改码
+    if (e instanceof ApiError && e.code === 'ALREADY_INITIALIZED') mode.value = 'login'
     error.value = msg
   } finally {
     busy.value = false
   }
+}
+
+function switchTo(m: 'login' | 'setup' | 'register') {
+  mode.value = m
+  error.value = ''
 }
 </script>
 
@@ -43,10 +91,8 @@ async function submit() {
         </div>
       </div>
 
-      <h1>{{ firstRun ? '创建管理员账号' : '登录' }}</h1>
-      <p class="hint">
-        {{ firstRun ? '这是系统的第一次启动。' : '自托管实例，账号由管理员发放。' }}
-      </p>
+      <h1>{{ title }}</h1>
+      <p class="hint">{{ hint }}</p>
 
       <form @submit.prevent="submit">
         <label>
@@ -55,19 +101,36 @@ async function submit() {
         </label>
         <label>
           <span>密码</span>
-          <input v-model="password" type="password" autocomplete="current-password" required />
+          <input
+            v-model="password"
+            type="password"
+            :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+            required
+          />
+        </label>
+        <label v-if="mode === 'register' && regConf?.needInvite">
+          <span>邀请码</span>
+          <input v-model="invite" placeholder="ABCD-EFGH" autocomplete="off" required />
         </label>
 
         <p v-if="error" class="error">{{ error }}</p>
 
         <AppButton variant="primary" block :disabled="busy" @click="submit">
-          {{ busy ? '处理中…' : firstRun ? '创建并进入' : '登录' }}
+          {{ busy ? '处理中…' : mode === 'login' ? '登录' : mode === 'setup' ? '创建并进入' : '注册并进入' }}
         </AppButton>
       </form>
 
-      <button class="switch" type="button" @click="firstRun = !firstRun">
-        {{ firstRun ? '已经有账号，去登录' : '首次部署？初始化管理员' }}
-      </button>
+      <div class="switches">
+        <button v-if="canRegister && mode !== 'register'" class="switch" type="button" @click="switchTo('register')">
+          有邀请码？用邀请码注册
+        </button>
+        <button v-if="mode !== 'login'" class="switch" type="button" @click="switchTo('login')">
+          已经有账号，去登录
+        </button>
+        <button v-if="mode !== 'setup'" class="switch" type="button" @click="switchTo('setup')">
+          首次部署？初始化管理员
+        </button>
+      </div>
     </div>
   </section>
 </template>
@@ -168,8 +231,14 @@ input:focus {
   color: var(--warn);
 }
 
-.switch {
+.switches {
   margin-top: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.switch {
   width: 100%;
   background: none;
   border: 0;
