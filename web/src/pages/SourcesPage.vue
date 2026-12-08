@@ -23,7 +23,7 @@ const page = ref(1)
 const size = 50
 
 const query = ref('')
-const tier = ref<'all' | 'l1' | 'needs_js' | 'incomplete'>('all')
+const tier = ref<'all' | 'l1' | 'l2_js' | 'needs_js' | 'incomplete'>('all')
 const loading = ref(false)
 const probing = ref(false)
 const checking = ref(false)
@@ -43,8 +43,9 @@ const messageKind = ref<'ok' | 'warn' | 'err'>('ok')
 const remaining = ref(0)
 
 const tierLabel: Record<string, string> = {
-  l1: 'L1 可跑',
-  needs_js: '需 JS',
+  l1: 'L1 纯规则',
+  l2_js: 'JS 可跑',
+  needs_js: '需 JS（旧）',
   incomplete: '缺规则',
   unknown: '未知'
 }
@@ -61,7 +62,7 @@ const statusLabel: Record<string, string> = {
 }
 
 const l1Count = computed(() => stats.value?.byTier?.l1 ?? 0)
-const jsCount = computed(() => stats.value?.byTier?.needs_js ?? 0)
+const jsCount = computed(() => (stats.value?.byTier?.l2_js ?? 0) + (stats.value?.byTier?.needs_js ?? 0))
 const incompleteCount = computed(() => stats.value?.byTier?.incomplete ?? 0)
 const unreachableCount = computed(() => {
   const s = stats.value?.byStatus
@@ -338,8 +339,9 @@ onMounted(async () => {
       />
       <div class="tabs">
         <button :class="{ on: tier === 'all' }" @click="setTier('all')">全部</button>
-        <button :class="{ on: tier === 'l1' }" @click="setTier('l1')">L1 可跑</button>
-        <button :class="{ on: tier === 'needs_js' }" @click="setTier('needs_js')">需 JS</button>
+        <button :class="{ on: tier === 'l1' }" @click="setTier('l1')">L1 纯规则</button>
+        <button :class="{ on: tier === 'l2_js' }" @click="setTier('l2_js')">JS 可跑</button>
+        <button :class="{ on: tier === 'needs_js' }" @click="setTier('needs_js')">需 JS（旧）</button>
         <button :class="{ on: tier === 'incomplete' }" @click="setTier('incomplete')">缺规则</button>
       </div>
       <AppButton size="sm" :disabled="probing" @click="probe">
@@ -983,6 +985,12 @@ h1 {
   background: var(--accent-soft);
   border-color: transparent;
   color: var(--accent);
+}
+
+.tag.l2_js {
+  background: var(--info-soft, var(--accent-soft));
+  border-color: transparent;
+  color: var(--info, var(--accent));
 }
 
 .tag.needs_js {

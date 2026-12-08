@@ -202,7 +202,7 @@ export interface SourceRow {
   name: string
   url: string
   group: string
-  tier: 'l1' | 'needs_js' | 'incomplete'
+  tier: 'l1' | 'l2_js' | 'needs_js' | 'incomplete'
   enabled: boolean
   probeStatus: string
   probeLatencyMs?: number

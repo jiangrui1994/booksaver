@@ -36,6 +36,9 @@ type Doc struct {
 	json   any
 	isJSON bool
 	parsed bool
+	// JS 非空时，规则里的 @js: / <js> / {{表达式}} 会被真正执行（L2）。
+	// 引擎在抓取后统一注入；纯离线解析（导入阶段）保持 nil，只做静态评级。
+	JS *JSRunner
 }
 
 // NewDoc 嗅探内容形态：以 { 或 [ 开头的当 JSON，其余当 HTML。
@@ -48,6 +51,17 @@ func NewDoc(raw []byte) *Doc {
 
 	// Legado 的默认取值是 HTML，但不少站点返回 JSON 接口；两边都尝试一次代价不高。
 	d.root, _ = html.Parse(bytes.NewReader(raw))
+	return d
+}
+
+// NewDocWithJS 建一个能执行 JS 规则的文档上下文。
+func NewDocWithJS(raw []byte, base string, runner *JSRunner) *Doc {
+	d := NewDoc(raw)
+	d.Base = base
+	if runner != nil {
+		runner.Base = base
+		d.JS = runner
+	}
 	return d
 }
 
@@ -220,6 +234,88 @@ func splitTop(s, sep string) []string {
 // ---------- 求值 ----------
 
 func (d *Doc) evalOn(cur []node, raw string) []string {
+	if vals, handled := d.evalJSRule(cur, raw); handled {
+		return vals
+	}
+	return d.evalOnPlain(cur, raw)
+}
+
+// evalJSRule 处理 @js: / <js> / {{}} 三种形态。返回 handled=false 表示「不关 JS 的事」，
+// 交给普通选择器求值。
+func (d *Doc) evalJSRule(cur []node, raw string) ([]string, bool) {
+	if d.JS == nil {
+		return nil, false
+	}
+	kind, code, prefix := jsRuleKind(raw)
+	switch kind {
+	case "js":
+		out, err := d.JS.evalJS(code, strings.Join(d.plainValues(cur, prefix), "\n"))
+		if err != nil {
+			return nil, true
+		}
+		return splitLines(out), true
+
+	case "inline":
+		result := strings.Join(d.plainValues(cur, prefix), "\n")
+		out, err := d.JS.evalJS(code, result)
+		if err != nil {
+			return nil, true
+		}
+		return splitLines(out), true
+
+	case "template":
+		// `规则##{{表达式}}` 是「把匹配到的内容交给表达式算替换文本」的写法。
+		// 拆开处理，避免把表达式当成普通替换串原样写进去。
+		if i := strings.Index(raw, "##"); i >= 0 && strings.Contains(raw[i:], "{{") {
+			return d.evalTemplateReplace(cur, raw, i), true
+		}
+		// 其余 {{}} 形态（{{key}} {{page}} {{baseUrl}}）是 URL 拼装，由 expandVars 处理，
+		// 不能在这里展开成规则文本，否则选择器会被改坏。
+		return nil, false
+	}
+	return nil, false
+}
+
+// plainValues 按普通规则求值（绝不进 JS 分支），供 JS 的 result 取值用。
+func (d *Doc) plainValues(cur []node, rule string) []string {
+	if strings.TrimSpace(rule) == "" {
+		return nil
+	}
+	return trimEmpty(d.evalOnPlain(cur, rule))
+}
+
+// evalTemplateReplace 处理 `head##{{expr}}`：对 head 的每个结果，用表达式算出的文本替换整段。
+func (d *Doc) evalTemplateReplace(cur []node, raw string, sep int) []string {
+	head := strings.TrimSpace(raw[:sep])
+	repl := raw[sep+2:]
+
+	vals := d.plainValues(cur, head)
+	if len(vals) == 0 {
+		return nil
+	}
+
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		s, err := d.JS.expandTemplate(repl, v)
+		if err != nil {
+			out = append(out, v)
+			continue
+		}
+		out = append(out, s)
+	}
+	return trimEmpty(out)
+}
+
+// splitLines 把脚本的多行输出还原成多值，与 Legado 的多结果约定一致。
+func splitLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, "\n")
+	return trimEmpty(parts)
+}
+
+func (d *Doc) evalOnPlain(cur []node, raw string) []string {
 	e := parseExpr(raw)
 	for _, alt := range e.alts {
 		vals := d.evalAlt(cur, alt)

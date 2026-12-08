@@ -21,8 +21,11 @@ const (
 
 // 评级：决定这条源在当前版本能不能跑。
 const (
-	TierL1         = "l1"         // 只用选择器 + 正则，M1 就能跑
-	TierNeedsJS    = "needs_js"   // 规则里有 @js: / <js> / {{表达式}}，要等 L2
+	TierL1 = "l1" // 只用选择器 + 正则
+	TierL2 = "l2_js"
+	// TierNeedsJS 是 L2 未实现时的存量评级值，现在等价于 l2_js（引擎会执行脚本）。
+	// 保留常量是为了兼容老库里已经写入的行，不做数据迁移。
+	TierNeedsJS    = "needs_js"
 	TierIncomplete = "incomplete" // 关键规则缺失，导入也跑不通
 )
 
@@ -235,10 +238,11 @@ func (s Source) Analyze() Analysis {
 	a.HasToc = strings.TrimSpace(s.Rules[GroupToc]["chapterList"]) != ""
 
 	switch {
-	case len(a.JSRules) > 0:
-		a.Tier = TierNeedsJS
 	case len(a.Missing) > 0:
+		// 关键规则缺了，JS 也救不回来，先判 incomplete
 		a.Tier = TierIncomplete
+	case len(a.JSRules) > 0:
+		a.Tier = TierL2
 	default:
 		a.Tier = TierL1
 	}

@@ -316,7 +316,7 @@ type SearchSource struct {
 }
 
 // SearchSources 按「探测可达 > 未探测 > 不可达」再按权重排出本轮要跑的源。
-// 只取 tier = l1 且启用中的，规则里带 JS 的这条链路跑不动。
+// 取 l1 与 l2_js（引擎会执行 @js/<js> 规则）；l1 排在前面，纯选择器更快更稳。
 func (s *Store) SearchSources(ctx context.Context, limit int) ([]SearchSource, error) {
 	if limit <= 0 {
 		limit = 20
@@ -327,16 +327,17 @@ func (s *Store) SearchSources(ctx context.Context, limit int) ([]SearchSource, e
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, url, COALESCE(config, ''), COALESCE(weight, 0), COALESCE(probe_status, '')
 		FROM sources
-		WHERE type = ? AND enabled = 1 AND tier = ?
+		WHERE type = ? AND enabled = 1 AND tier IN ('l1', 'l2_js', 'needs_js')
 		ORDER BY
 			CASE COALESCE(probe_status, '')
 				WHEN 'ok' THEN 0
 				WHEN '' THEN 1
 				ELSE 2
 			END,
+			CASE tier WHEN 'l1' THEN 0 ELSE 1 END,
 			COALESCE(weight, 0) DESC,
 			id ASC
-		LIMIT ?`, sourceTypeLegado, "l1", limit)
+		LIMIT ?`, sourceTypeLegado, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +385,8 @@ type RuleCheck struct {
 // RuleCheckTargets 挑出这一轮要体检的源。
 //
 // 排序意图：先测没测过的，再测上次抽到空结果的，最后重测失败或已通过的。
-// 只取 tier = l1 —— needs_js 和 incomplete 跑了也是白跑，体检结果没有含义。
+// 取 l1 与 l2_js（含 @js/<js> 的源，引擎现在能跑）；incomplete 缺关键规则，跑了也没含义。
+// needs_js 是旧版本评级的存量值，等价于 l2_js，一并纳入。
 func (s *Store) RuleCheckTargets(ctx context.Context, ids []int64, limit int) ([]RuleCheckTarget, error) {
 	if limit <= 0 {
 		limit = 8
@@ -393,7 +395,7 @@ func (s *Store) RuleCheckTargets(ctx context.Context, ids []int64, limit int) ([
 		limit = 30
 	}
 	q := `SELECT id, name, COALESCE(config, '') FROM sources
-		WHERE type = ? AND tier = 'l1'`
+		WHERE type = ? AND tier IN ('l1', 'l2_js', 'needs_js')`
 	args := []any{sourceTypeLegado}
 	if len(ids) > 0 {
 		ph := make([]string, len(ids))
@@ -433,11 +435,11 @@ func (s *Store) RuleCheckTargets(ctx context.Context, ids []int64, limit int) ([
 	return out, rows.Err()
 }
 
-// RuleCheckRemaining 统计还有多少条 L1 源没做过体检。
+// RuleCheckRemaining 统计还有多少条可执行源没做过体检（l1 与 l2_js）。
 func (s *Store) RuleCheckRemaining(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(1) FROM sources WHERE type = ? AND tier = 'l1' AND COALESCE(rule_status, '') = ''`,
+		`SELECT COUNT(1) FROM sources WHERE type = ? AND tier IN ('l1', 'l2_js', 'needs_js') AND COALESCE(rule_status, '') = ''`,
 		sourceTypeLegado).Scan(&n)
 	return n, err
 }

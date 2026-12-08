@@ -125,9 +125,21 @@ func (e *Engine) Search(ctx context.Context, src *Source, keyword string, page i
 		return nil, err
 	}
 
-	doc := NewDoc(body)
-	doc.Base = finalURL
+	doc := e.jsDoc(ctx, body, src, finalURL, keyword, page)
 	return e.ParseSearchDoc(doc, src), nil
+}
+
+// jsDoc 把抓到的内容包成能执行 @js:/<js>/{{}} 的文档上下文。
+// 脚本里的 java.ajax 复用同一个 Client，所以 SSRF 守卫照样生效。
+func (e *Engine) jsDoc(ctx context.Context, body []byte, src *Source, base, keyword string, page int) *Doc {
+	runner := &JSRunner{
+		Ctx:    ctx,
+		Client: e.Client,
+		Src:    src,
+		Key:    keyword,
+		Page:   page,
+	}
+	return NewDocWithJS(body, base, runner)
 }
 
 // ParseSearchDoc 在一篇已解析的搜索页上跑 ruleSearch，返回结构化书目。
@@ -196,8 +208,7 @@ func (e *Engine) BookInfo(ctx context.Context, src *Source, bookURL string) (Boo
 	if err != nil {
 		return BookDetail{}, err
 	}
-	doc := NewDoc(body)
-	doc.Base = finalURL
+	doc := e.jsDoc(ctx, body, src, finalURL, "", 1)
 
 	d := BookDetail{
 		Name:        CollapseSpace(firstOf(doc.Eval(rs["name"]))),
@@ -281,8 +292,7 @@ func (e *Engine) Toc(ctx context.Context, src *Source, tocURL string) ([]Chapter
 			}
 			break
 		}
-		doc := NewDoc(body)
-		doc.Base = finalURL
+		doc := e.jsDoc(ctx, body, src, finalURL, "", page)
 
 		added := 0
 		for _, n := range doc.SelectNodes(listRule) {
@@ -371,8 +381,7 @@ func (e *Engine) Content(ctx context.Context, src *Source, chapterURL string) (s
 			}
 			break
 		}
-		doc := NewDoc(body)
-		doc.Base = finalURL
+		doc := e.jsDoc(ctx, body, src, finalURL, "", page)
 
 		raw := strings.Join(doc.Eval(rule), "\n")
 		if page == 1 {

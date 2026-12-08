@@ -49,8 +49,8 @@ func TestAnalyzeTiers(t *testing.T) {
 		want string
 	}{
 		{"纯选择器", sampleOne, TierL1},
-		{"含 JS 标签", `{"bookSourceName":"a","bookSourceUrl":"https://a.com","ruleSearch":{"bookList":"@css:.x","name":"@css:a@text","bookUrl":"<js>result</js>"},"ruleBookInfo":{"name":"@css:h1@text"},"ruleToc":{"chapterList":"@css:a","chapterName":"@text","chapterUrl":"@href"},"ruleContent":{"content":"@css:#c@text"}}`, TierNeedsJS},
-		{"含 JS 表达式", `{"bookSourceName":"b","bookSourceUrl":"https://b.com","ruleSearch":{"bookList":"@css:.x","name":"@css:a@text","bookUrl":"@css:a@href"},"ruleBookInfo":{"name":"@css:h1@text"},"ruleToc":{"chapterList":"@css:a","chapterName":"@text","chapterUrl":"@href"},"ruleContent":{"content":"@css:#c@text","replaceRegex":"##{{java.encodeURI(result)}}"}}`, TierNeedsJS},
+		{"含 JS 标签", `{"bookSourceName":"a","bookSourceUrl":"https://a.com","ruleSearch":{"bookList":"@css:.x","name":"@css:a@text","bookUrl":"<js>result</js>"},"ruleBookInfo":{"name":"@css:h1@text"},"ruleToc":{"chapterList":"@css:a","chapterName":"@text","chapterUrl":"@href"},"ruleContent":{"content":"@css:#c@text"}}`, TierL2},
+		{"含 JS 表达式", `{"bookSourceName":"b","bookSourceUrl":"https://b.com","ruleSearch":{"bookList":"@css:.x","name":"@css:a@text","bookUrl":"@css:a@href"},"ruleBookInfo":{"name":"@css:h1@text"},"ruleToc":{"chapterList":"@css:a","chapterName":"@text","chapterUrl":"@href"},"ruleContent":{"content":"@css:#c@text","replaceRegex":"##{{java.encodeURI(result)}}"}}`, TierL2},
 		{"变量占位不算 JS", `{"bookSourceName":"c","bookSourceUrl":"https://c.com","searchUrl":"/s?q={{key}}&p={{page}}","ruleSearch":{"bookList":"@css:.x","name":"@css:a@text","bookUrl":"@css:a@href"},"ruleBookInfo":{"name":"@css:h1@text"},"ruleToc":{"chapterList":"@css:a","chapterName":"@text","chapterUrl":"@href"},"ruleContent":{"content":"@css:#c@text"}}`, TierL1},
 		{"缺正文规则", `{"bookSourceName":"d","bookSourceUrl":"https://d.com","ruleSearch":{"bookList":"@css:.x","name":"@css:a@text","bookUrl":"@css:a@href"}}`, TierIncomplete},
 	}

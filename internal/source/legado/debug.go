@@ -76,8 +76,7 @@ func (e *Engine) DebugSearch(ctx context.Context, src *Source, keyword string) D
 		return tr
 	}
 
-	doc := NewDoc(raw)
-	doc.Base = resp.Request.URL.String()
+	doc := e.jsDoc(ctx, raw, src, resp.Request.URL.String(), keyword, 1)
 	tr.IsJSON = doc.IsJSON()
 	tr.BodyPreview = preview(raw, 6000)
 
