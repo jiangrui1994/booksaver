@@ -99,6 +99,7 @@ const routes = {
   search: '/?q=' + encodeURIComponent('诡秘之主'),
   'search-share': '/?q=' + encodeURIComponent('诡秘之主'),
   'search-tg': '/?q=' + encodeURIComponent('诡秘之主'),
+  'search-back': '/?q=' + encodeURIComponent('诡秘之主'),
   'transfer-dialog': '/?q=' + encodeURIComponent('诡秘之主'),
   'transfer-preview': '/?q=' + encodeURIComponent('诡秘之主'),
   'transfer-done': '/?q=' + encodeURIComponent('诡秘之主'),
@@ -136,7 +137,7 @@ const routes = {
 }
 
 // 搜索页真的会并发打真实站点，要等流式结果落定
-const waits = { search: 14000, 'search-share': 14000, 'search-tg': 14000, 'transfer-dialog': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
+const waits = { search: 14000, 'search-share': 14000, 'search-tg': 14000, 'search-back': 14000, 'transfer-dialog': 14000, 'transfer-preview': 14000, 'transfer-done': 14000, 'source-debug': 5000, reader: 6000, 'reader-toc': 5500, 'reader-export': 6000, shelf: 3000 }
 
 for (const name of shots) {
   const key = name.replace(/\.png$/, '').replace(/^app-/, '')
@@ -237,9 +238,19 @@ for (const name of shots) {
     })
     await sleep(500)
   }
+  // 缓存验证：搜完点导航「书架」，再点「找书」回来 —— 结果应该原地还在（keep-alive）
+  if (key === 'search-back') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.nav-links a')].find(a => a.textContent.trim() === '书架')?.click()"
+    })
+    await sleep(1500)
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.nav-links a')].find(a => a.textContent.trim() === '找书')?.click()"
+    })
+    await sleep(900)
+  }
   // 二级 tab：点「网盘资源」/「电报频道」，确认切换后只剩这一类（没数据时是空态说明）
-  if (key === 'search-share' || key === 'search-tg') {
-    const label = key === 'search-tg' ? '电报频道' : '网盘资源'
+  if (key === 'search-share' || key === 'search-tg') {    const label = key === 'search-tg' ? '电报频道' : '网盘资源'
     await send('Runtime.evaluate', {
       expression: `[...document.querySelectorAll('.tab')].find(b => b.textContent.includes('${label}'))?.click()`
     })

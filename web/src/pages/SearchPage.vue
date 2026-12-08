@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import BookCard from '../components/BookCard.vue'
@@ -211,6 +211,16 @@ onMounted(() => {
   const preset = route.query.q
   if (typeof preset === 'string' && preset.trim()) run(preset)
 })
+
+// 这个页面被 keep-alive 缓存后，onMounted 不会再执行。所以「带着 ?q= 从别处
+// 进来」这种情况要单独接住：关键词变了就重搜，没变（比如从书架切回来）就
+// 保持现有结果不动 —— 那正是缓存的意义。
+watch(
+  () => route.query.q,
+  (v) => {
+    if (typeof v === 'string' && v.trim() && v !== q.value) run(v)
+  }
+)
 </script>
 
 <template>

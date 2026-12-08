@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { KeepAlive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import HealthBar from './components/HealthBar.vue'
 import { getUser, setToken, setUser } from './api/client'
@@ -44,7 +45,15 @@ function logout() {
     </header>
 
     <main class="main" :class="{ bare: isReader }">
-      <RouterView />
+      <RouterView v-slot="{ Component }">
+        <!--
+          找书页缓存起来：搜完一次切去书架/任务/网盘再回来，结果还在原地。
+          不加这层的话，路由一离开组件就销毁，回来等于空白页，得重新抓 12 秒。
+        -->
+        <KeepAlive :include="['SearchPage']">
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
     </main>
   </div>
 </template>
