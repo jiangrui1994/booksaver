@@ -51,8 +51,10 @@ function hasLegado(b: SearchBook) {
   return (b.sources ?? []).some((s) => s.sourceId > 0)
 }
 
+// 「网盘资源」只算手工导进分享库的；频道抓来/现搜到的归「电报频道」，
+// 否则同一批电报结果会在两个 tab 里各出现一次。
 function hasShare(b: SearchBook) {
-  return !!b.shareUrl
+  return !!b.shareUrl && b.shareOrigin !== 'tg'
 }
 
 function fromTG(b: SearchBook) {
@@ -475,6 +477,10 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <p v-if="tab === 'tg'" class="muted tab-tip">
+      「电报频道」包含两类：分享库里已经存下的，以及这次搜索时在已登记频道里现搜命中、刚落库的。
+    </p>
+
     <div class="result-head">
       <span class="num"
         >{{ visibleBooks.length }} 本<template v-if="tab !== 'all'"> / 共 {{ books.length }} 本</template></span
@@ -849,6 +855,12 @@ onUnmounted(() => {
   margin: 0;
   color: var(--ink-2);
   max-width: 520px;
+}
+
+.tab-tip {
+  margin: calc(-1 * var(--sp-2)) 0 var(--sp-3);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .result-head {

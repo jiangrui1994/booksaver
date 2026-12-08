@@ -184,6 +184,13 @@ func CleanTitle(s string) string {
 			}
 		}
 	}
+	// 行尾的短方括号基本都是分类标签：「[小说文学]」「[套装合集]」，不是书名的一部分。
+	// 只在「短」才剥，避免把书名里真正的方括号段切掉。
+	if i := strings.LastIndex(s, "["); i > 0 && strings.HasSuffix(strings.TrimSpace(s), "]") {
+		if len([]rune(s[i:])) <= 12 {
+			s = strings.TrimSpace(s[:i])
+		}
+	}
 	// 整行都是元信息（「作者：乌贼」「大小：120MB」），不是书名
 	for _, p := range []string{"作者", "大小", "简介", "格式", "标签", "分类"} {
 		if strings.HasPrefix(s, p) {

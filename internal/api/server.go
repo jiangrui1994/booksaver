@@ -25,6 +25,9 @@ type Server struct {
 	// netGuard 拦住书源/远程导入去访问内网（SSRF）。
 	// 书源是用户导入的，任何能导入源的人都能把源指到 127.0.0.1:8080。
 	netGuard *netguard.Guard
+	// tgCache 是「频道内关键词搜索」的进程内缓存：找书页每搜一次就会
+	// 到已登记的频道里现搜一遍，同一关键词短时间内不该重复打 t.me。
+	tgCache *tgCache
 }
 
 func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
@@ -34,6 +37,7 @@ func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
 		st:       st,
 		webFS:    webFS,
 		netGuard: guard,
+		tgCache:  newTGCache(),
 		imgClient: &http.Client{
 			Timeout: 10 * time.Second,
 			// 封面代理有 host 预检，但预检与真正连接之间仍有 DNS rebinding 窗口，
@@ -121,6 +125,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/tg/channels/{id}", s.requireAdmin(s.handleTGChannelDelete))
 	mux.Handle("POST /api/v1/tg/channels/{id}/sync", s.requireAdmin(s.handleTGSync))
 	mux.Handle("POST /api/v1/tg/sync", s.requireAdmin(s.handleTGSyncAll))
+	// 频道内关键词搜索：找书页会自动走这条路，这个接口用来手动排查
+	mux.Handle("GET /api/v1/tg/search", s.requireAdmin(s.handleTGSearch))
 
 	// 书源管理：仅管理员。导入会主动访问外部地址，不能开放给普通用户。
 	mux.Handle("POST /api/v1/sources/import", s.requireAdmin(s.handleSourceImport))

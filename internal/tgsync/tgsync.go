@@ -105,6 +105,55 @@ func (r *Runner) Channel(ctx context.Context, ch store.TGChannel, pages int, ful
 	return rep, nil
 }
 
+// SearchChannel 在一个频道里按关键词搜，命中的分享直接入库。
+//
+// 与 Channel 的区别：不读也不写 last_post_id。搜索是「临时查一次」，
+// 不该把增量游标带偏；入库仍走 UpsertShares（按 URL 幂等），
+// 所以搜过一次之后，本地分享库也能搜到这本书。
+func (r *Runner) SearchChannel(ctx context.Context, ch store.TGChannel, query string, pages int) (Report, []store.ShareLink, error) {
+	rep := Report{Channel: ch.Channel}
+	res, err := tgsrc.Search(ctx, r.Client, r.Base, ch.Channel, query, pages)
+	rep.Title = res.Title
+	rep.Pages = res.Pages
+	rep.Posts = res.Posts
+	rep.Found = len(res.Links)
+	rep.MaxID = res.MaxID
+	rep.Errors = res.Errors
+	if err != nil {
+		return rep, nil, err
+	}
+	n, items, err := r.upsertLinks(ctx, res.Links)
+	if err != nil {
+		return rep, nil, err
+	}
+	rep.Imported = n
+	return rep, items, nil
+}
+
+// upsertLinks 把抽到的链接写进分享库，返回「新插入条数」和完整条目。
+// 完整条目要回给调用方：搜索结果卡片直接用它们，不必再查一遍库。
+func (r *Runner) upsertLinks(ctx context.Context, links []tgsrc.Link) (int, []store.ShareLink, error) {
+	if len(links) == 0 {
+		return 0, nil, nil
+	}
+	items := make([]store.ShareLink, 0, len(links))
+	for _, l := range links {
+		items = append(items, store.ShareLink{
+			Title:     l.Title,
+			URL:       l.URL,
+			Passcode:  l.Passcode,
+			DriveType: l.DriveType,
+			Note:      l.Note,
+			Origin:    store.OriginTG,
+		})
+	}
+	n, err := r.St.UpsertShares(ctx, items)
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, items, nil
+}
+
 // All 按顺序跑所有启用的频道。刻意串行：这些请求都是打到同一个站点的，
 // 并发只会更容易被限流，而同步晚几分钟没人介意。
 func (r *Runner) All(ctx context.Context, pages int) []Report {

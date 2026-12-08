@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/booksaver/booksaver/internal/store"
@@ -188,6 +189,194 @@ func (s *Server) handleTGSyncAll(w http.ResponseWriter, r *http.Request) {
 		total += rep.Imported
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": reports, "imported": total})
+}
+
+// ---- 频道内关键词搜索（找书页每次搜索都会走这里）----
+
+const (
+	// 同一个「频道+关键词」在 TTL 内复用结果：用户连着敲字搜索时，
+	// 不该把 t.me 打成限流。
+	tgSearchCacheTTL   = 5 * time.Minute
+	tgSearchPerChannel = 7 * time.Second
+	tgSearchWorkers    = 4
+)
+
+type tgCacheItem struct {
+	links []store.ShareLink
+	at    time.Time
+}
+
+// tgCache 是进程内的搜索结果缓存。不落库：它只是「刚搜过这个关键词」的备忘录。
+type tgCache struct {
+	mu    sync.Mutex
+	items map[string]tgCacheItem
+}
+
+func newTGCache() *tgCache {
+	return &tgCache{items: make(map[string]tgCacheItem, 64)}
+}
+
+func (c *tgCache) get(k string) ([]store.ShareLink, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	it, ok := c.items[k]
+	if !ok {
+		return nil, false
+	}
+	if time.Since(it.at) > tgSearchCacheTTL {
+		delete(c.items, k)
+		return nil, false
+	}
+	return it.links, true
+}
+
+func (c *tgCache) put(k string, ls []store.ShareLink) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.items) > 512 { // 没有清理任务，超了就整表丢掉重建，简单
+		c.items = make(map[string]tgCacheItem, 64)
+	}
+	c.items[k] = tgCacheItem{links: ls, at: time.Now()}
+}
+
+func tgSearchKey(channel, query string) string {
+	return channel + "\x00" + strings.ToLower(strings.TrimSpace(query))
+}
+
+// tgSearchShares 在所有已启用频道里按关键词搜一遍，命中的分享入库后返回。
+//
+// 这是「在频道里搜书」的核心：t.me 的 ?q= 是服务端全文搜索，能命中很久以前的
+// 老帖，所以不用先把整个频道抓下来。并发 4 个频道、单个频道 7s 超时，
+// 任何一个频道失败都不影响其它频道。
+func (s *Server) tgSearchShares(ctx context.Context, query string) []store.ShareLink {
+	if s.tgCache == nil || strings.TrimSpace(query) == "" {
+		return nil
+	}
+	runner, err := s.tgRunner()
+	if err != nil {
+		return nil
+	}
+	chans, err := s.st.EnabledTGChannels(ctx)
+	if err != nil || len(chans) == 0 {
+		return nil
+	}
+
+	var (
+		mu   sync.Mutex
+		seen = make(map[string]bool, 32)
+		out  = make([]store.ShareLink, 0, 32)
+		wg   sync.WaitGroup
+	)
+	add := func(ls []store.ShareLink) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, l := range ls {
+			if seen[l.URL] {
+				continue
+			}
+			seen[l.URL] = true
+			out = append(out, l)
+		}
+	}
+	sem := make(chan struct{}, tgSearchWorkers)
+	for _, ch := range chans {
+		ch := ch
+		if ls, ok := s.tgCache.get(tgSearchKey(ch.Channel, query)); ok {
+			add(ls)
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			sctx, cancel := context.WithTimeout(ctx, tgSearchPerChannel)
+			defer cancel()
+			_, links, err := runner.SearchChannel(sctx, ch, query, 1)
+			if err != nil || len(links) == 0 {
+				return
+			}
+			s.tgCache.put(tgSearchKey(ch.Channel, query), links)
+			add(links)
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// handleTGSearch 手动在频道里搜一次，返回逐频道结果 + 命中链接。
+// 找书页自动走 tgSearchShares，这个接口主要用于排查「那个频道到底有没有这本书」。
+func (s *Server) handleTGSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "缺少搜索关键词")
+		return
+	}
+	if len([]rune(q)) > 60 {
+		q = string([]rune(q)[:60])
+	}
+	pages, _ := strconv.Atoi(r.URL.Query().Get("pages"))
+	if pages <= 0 {
+		pages = 2
+	}
+	if pages > 5 {
+		pages = 5
+	}
+	runner, err := s.tgRunner()
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, "PROXY_INVALID", err.Error())
+		return
+	}
+	chans, err := s.st.EnabledTGChannels(r.Context())
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取频道列表失败")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	var (
+		mu      sync.Mutex
+		wg      sync.WaitGroup
+		reports = make([]tgsync.Report, 0, len(chans))
+		links   = make([]store.ShareLink, 0, 32)
+		seen    = make(map[string]bool, 32)
+	)
+	sem := make(chan struct{}, tgSearchWorkers)
+	for _, ch := range chans {
+		ch := ch
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			rep, got, err := runner.SearchChannel(ctx, ch, q, pages)
+			if err != nil {
+				rep.Errors = append(rep.Errors, tgsync.Friendly(err))
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			reports = append(reports, rep)
+			for _, l := range got {
+				if seen[l.URL] {
+					continue
+				}
+				seen[l.URL] = true
+				links = append(links, l)
+			}
+		}()
+	}
+	wg.Wait()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"query": q,
+		"items": reports,
+		"links": links,
+		"found": len(links),
+	})
 }
 
 // tgErrToHTTP 把「用户能自救」和「得去改配置」的错误分开。

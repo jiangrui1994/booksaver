@@ -17,7 +17,9 @@ const (
 	searchMaxSources = 24
 	searchWorkers    = 8
 	searchPerSource  = 7 * time.Second
-	searchBudget     = 12 * time.Second
+	// 15s 是给「频道内关键词搜索」留的时间：书源 7s 并发跑，频道那边
+	// 每频道 7s、并发 4 个，两轮左右能收完，再留一点余量推最后一批卡。
+	searchBudget = 15 * time.Second
 )
 
 // bookHit 是聚合后的一本书：同一本书在多个源出现时收拢成一条。
@@ -122,7 +124,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if len(sources) == 0 && len(shares) == 0 {
+	// 电报频道能按关键词现搜（t.me 的 ?q= 是服务端全文搜索，几千条之前的老帖也能命中），
+	// 所以「网盘资源」「电报频道」这两个 tab 不靠本地索引也能搜出东西来。
+	willTG := (mode == "all" || mode == "tg") && strings.TrimSpace(s.cfg.TGBase) != ""
+
+	if len(sources) == 0 && len(shares) == 0 && !willTG {
 		hint := "还没有启用任何 L1 书源，先去「来源」里导入并启用。"
 		if mode == "share" || mode == "tg" {
 			hint = "分享库还是空的：去「分享库」页导入夸克链接，或在「来源」页登记公开电报频道后同步。"
@@ -133,13 +139,18 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	msg := "正在并发查询来源…"
+	if willTG {
+		msg = "正在并发查询来源，同时在各电报频道里搜索…"
+	}
 	writeEvent(w, "partial", map[string]any{
 		"query":   q,
 		"stage":   "searching",
-		"message": "正在并发查询来源…",
+		"message": msg,
 		"sources": len(sources),
 		"shares":  len(shares),
 		"mode":    mode,
+		"tg":      willTG,
 	})
 	flusher.Flush()
 
@@ -172,37 +183,61 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	// 按 title|author 会拆成两张卡。这里按标题记一份卡索引，只有该标题下
 	// 确实只有一张卡时才允许「空作者」并进去，避免把同名的不同书混在一起。
 	titleKeys := make(map[string][]string, 64)
+	// 分享标题通常带「全本+番外」这类后缀、作者也常空着，
+	// 所以单独记一份「书名 → 卡 key」，书源结果和频道结果都按书名并进来。
+	shareByTitle := make(map[string]string, 64)
 	answered := 0
 	failed := 0
 	logged := 0
 
-	// 分享库命中的书先立成卡：这部分是本地索引，不用等书源。
-	// 同一个 key 的书源结果稍后落到同一张卡上，就成了「又能读、又能转」。
-	shareByTitle := make(map[string]string, len(shares))
-	if len(shares) > 0 {
-		seed := make([]*bookHit, 0, len(shares))
-		for _, sl := range shares {
-			key := normalizeName(sl.Title) + "|" + normalizeName(sl.Author)
+	// seedShares 把一批分享立成卡。本地索引命中的和「频道里现搜到」的
+	// 都走这里：前者先立卡，后者按书名并进已有卡（左能读、右能转）。
+	seedShares := func(list []store.ShareLink) []*bookHit {
+		if len(list) == 0 {
+			return nil
+		}
+		seed := make([]*bookHit, 0, len(list))
+		// 一个帖子里常同时给「百度 | 夸克 | 阿里」三条链接，它们归一化后是同一本书：
+		// 卡片只该出现一次，否则前端会重复渲染同一行。
+		emitted := make(map[*bookHit]bool, len(list))
+		for _, sl := range list {
+			title := normalizeName(sl.Title)
+			key := title + "|" + normalizeName(sl.Author)
+			// 书源结果先到时已经按书名立了卡：并进去，别再出一张同名的
+			if title != "" {
+				if k, ok := shareByTitle[title]; ok {
+					key = k
+				} else if ks := titleKeys[title]; len(ks) == 1 {
+					key = ks[0]
+					shareByTitle[title] = key
+				}
+			}
 			hit, ok := agg[key]
 			if !ok {
 				hit = &bookHit{Key: key, Title: sl.Title, Author: sl.Author}
 				agg[key] = hit
 				order = append(order, key)
-				name := normalizeName(sl.Title)
-				titleKeys[name] = append(titleKeys[name], key)
+				if title != "" {
+					titleKeys[title] = append(titleKeys[title], key)
+				}
 			}
-			if hit.ShareURL == "" {
+			// 转存实现目前只有夸克：同一本书有多个盘的链接时，优先留夸克那条，
+			// 否则用户点「转存」会撞上「暂不支持百度」。
+			better := hit.ShareURL == ""
+			if !better {
+				curQuark := strings.Contains(hit.ShareURL, "quark.cn")
+				newQuark := strings.Contains(sl.URL, "quark.cn")
+				if newQuark && !curQuark {
+					better = true
+				}
+			}
+			if better {
 				hit.ShareURL, hit.Passcode = sl.URL, sl.Passcode
 				hit.ShareOrigin = sl.Origin
-			} else if hit.ShareOrigin != "tg" && sl.Origin == "tg" {
-				// 同一本书有多个分享时优先用电报抓的那条：通常是较新的一批
-				hit.ShareOrigin = "tg"
 			}
-			// 分享的标题通常带「全本+番外」这类后缀，作者也常空着。
-			// 记一份「书名 → key」，书源结果按书名并进来，避免同一本书出两张卡。
-			if t := normalizeName(sl.Title); t != "" {
-				if _, dup := shareByTitle[t]; !dup {
-					shareByTitle[t] = key
+			if title != "" {
+				if _, dup := shareByTitle[title]; !dup {
+					shareByTitle[title] = key
 				}
 			}
 			dup := false
@@ -215,10 +250,25 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			if !dup {
 				hit.Sources = append(hit.Sources, sourceHit{SourceName: "网盘分享"})
 			}
-			seed = append(seed, hit)
+			if !emitted[hit] {
+				emitted[hit] = true
+				seed = append(seed, hit)
+			}
 		}
-		writeEvent(w, "partial", map[string]any{"query": q, "books": seed})
+		return seed
+	}
+
+	if len(shares) > 0 {
+		writeEvent(w, "partial", map[string]any{"query": q, "books": seedShares(shares)})
 		flusher.Flush()
+	}
+
+	// 频道现搜走后台：先让本地索引和书源的结果出去，频道命中晚到再补一批卡。
+	// 15s 预算里跑完，超时就只给已经拿到的部分，不拖住整个搜索。
+	var tgCh chan []store.ShareLink
+	if willTG {
+		tgCh = make(chan []store.ShareLink, 1)
+		go func() { tgCh <- s.tgSearchShares(ctx, q) }()
 	}
 
 	collect := func(res sourceResult) []*bookHit {
@@ -318,13 +368,18 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	var pending []*bookHit
 	remaining := len(sources)
-	for remaining > 0 {
+	for remaining > 0 || tgCh != nil {
 		select {
 		case <-ctx.Done():
 			remaining = 0
+			tgCh = nil
 		case res := <-results:
 			remaining--
 			pending = append(pending, collect(res)...)
+		case links := <-tgCh:
+			// 频道现搜的结果：按书名并进已有卡，或者立一批新卡
+			tgCh = nil
+			pending = append(pending, seedShares(links)...)
 		case <-ticker.C:
 			flushBooks(pending)
 			pending = nil
