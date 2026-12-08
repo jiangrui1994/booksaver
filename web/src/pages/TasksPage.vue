@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
+import DirPicker from '../components/DirPicker.vue'
 import {
   deleteJob,
   downloadExport,
@@ -108,28 +109,28 @@ function save(j: JobRow) {
   notice.value = `已开始下载「${j.fileName || '导出文件'}」，会存到你浏览器的默认下载目录（一般在「下载 / Downloads」里）。`
 }
 
-// openUpload 先拉一次网盘账号：没绑过就直接把用户送去绑定页，
-// 比让他在面板里对着空下拉框猜「为什么没有可选项」要好。
+// openUpload 先拉一次网盘账号。账号不可用时**也把面板展开**：
+// 点了按钮就跳去别的页面，会让人以为自己点错了；留在原地说明原因、给一个「去绑定」的入口，
+// 才叫「按钮有反应」。
 async function openUpload(j: JobRow) {
   error.value = ''
   notice.value = ''
   uploadDir.value = j.toDir || ''
+  uploadFor.value = j.jobId
   try {
-    if (!drives.value.length) {
-      drives.value = (await listDrives()).items || []
-    }
+    drives.value = (await listDrives()).items || []
   } catch (e: any) {
     error.value = e?.message || '网盘账号读取失败'
+    uploadDrive.value = 0
     return
   }
   const usable = drives.value.filter((d) => d.status !== 'expired')
+  uploadDrive.value = usable.length ? usable[0].id : 0
   if (!usable.length) {
-    error.value = '还没有可用的网盘账号，先去绑定一个夸克账号'
-    router.push('/drives')
-    return
+    error.value = drives.value.length
+      ? '网盘账号的 Cookie 已失效，目录列不出来；先去「网盘」页重新绑定再回来。'
+      : '还没有绑定网盘账号。'
   }
-  uploadDrive.value = usable[0].id
-  uploadFor.value = j.jobId
 }
 
 async function submitUpload(j: JobRow) {
@@ -319,21 +320,28 @@ onBeforeUnmount(() => {
           <span>网盘</span>
           <select v-model.number="uploadDrive">
             <option v-for="d in drives.filter((x) => x.status !== 'expired')" :key="d.id" :value="d.id">
-              {{ d.nickname || d.type }}（{{ d.type }}）
+              {{ d.nickname ? `${d.nickname}（${d.type}）` : d.type }}
             </option>
           </select>
         </label>
-        <label class="fld">
+        <div class="fld-col">
           <span>目录</span>
-          <input v-model.trim="uploadDir" placeholder="留空 = 网盘主目录" />
-        </label>
+          <DirPicker
+            v-model="uploadDir"
+            :drive-id="uploadDrive || 0"
+            hint="留空 = 网盘主目录；点「选择」能直接看见网盘里的文件夹，点进去就是选中。"
+          />
+        </div>
         <p class="hint">
-          留空就传到网盘主目录；目录不存在会自动建。同名文件夸克可能直接覆盖或拒绝，取决于账号策略。
+          目录不存在会自动建。同名文件夸克可能直接覆盖或拒绝，取决于账号策略。
         </p>
         <div class="panel-acts">
           <AppButton size="sm" variant="primary" :disabled="uploading || !uploadDrive" @click="submitUpload(j)">
             {{ uploading ? '提交中…' : '开始上传' }}
           </AppButton>
+          <button v-if="!uploadDrive" class="link" type="button" @click="router.push('/drives')">
+            去绑定夸克账号
+          </button>
           <button class="link" type="button" @click="uploadFor = null">取消</button>
         </div>
       </div>
@@ -628,6 +636,19 @@ h1 {
 .fld > span {
   width: 3.2em;
   flex: none;
+}
+
+/* 纵排一组：上面标签、下面目录选择器（选择器展开是两行，横排会把标签挤歪） */
+.fld-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+}
+
+.fld-col > span {
+  padding-left: 1px;
 }
 
 .fld select,

@@ -113,6 +113,7 @@ const routes = {
   shelf: '/shelf',
   tasks: '/tasks',
   'tasks-upload': '/tasks',
+  'tasks-dirs': '/tasks',
   'tasks-missing': '/tasks',
   drives: '/drives',
   shares: '/shares',
@@ -174,6 +175,21 @@ for (const name of shots) {
   if (key === 'tasks-upload') {
     await send('Runtime.evaluate', {
       expression: "[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '存网盘')?.click()"
+    })
+    await sleep(1200)
+    await send('Runtime.evaluate', {
+      expression: "document.querySelector('.panel')?.scrollIntoView({ block: 'center' })"
+    })
+    await sleep(500)
+  }
+  // 任务中心：上传面板里展开目录选择器（验证「目录真的能点着选」）
+  if (key === 'tasks-dirs') {
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '存网盘')?.click()"
+    })
+    await sleep(1200)
+    await send('Runtime.evaluate', {
+      expression: "[...document.querySelectorAll('.panel button')].find(b => b.textContent.trim() === '选择')?.click()"
     })
     await sleep(1200)
     await send('Runtime.evaluate', {
