@@ -242,7 +242,7 @@ func (q *quark) putPart(ctx context.Context, pre upPre, mime string, partNumber 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return "", errf(CodeUnknown, "上传第 %d 片被拒（HTTP %d）：%s", partNumber, resp.StatusCode, snippet(raw))
+		return "", errf(CodeUnknown, "上传第 %d 片被夸克拒绝：%s", partNumber, ossErrText(raw, resp.StatusCode))
 	}
 	etag := resp.Header.Get("ETag")
 	if etag == "" {
@@ -300,9 +300,47 @@ func (q *quark) commitParts(ctx context.Context, pre upPre, etags []string) erro
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return errf(CodeUnknown, "合并分片被拒（HTTP %d）：%s", resp.StatusCode, snippet(raw))
+		return errf(CodeUnknown, "合并分片被夸克拒绝：%s", ossErrText(raw, resp.StatusCode))
 	}
 	return nil
+}
+
+// ossErrText 把 OSS 的 XML 错误压成一句人话：<Code> 加 <Message> 的首句。
+// 整段 XML 塞进任务行有三行高、还全是标签，用户从里面捞不出有效信息。
+func ossErrText(raw []byte, status int) string {
+	s := string(raw)
+	if code := betweenTag(s, "Code"); code != "" {
+		msg := betweenTag(s, "Message")
+		for _, cut := range []string{". Check", "。", ". Please"} {
+			if i := strings.Index(msg, cut); i > 0 {
+				msg = msg[:i]
+				break
+			}
+		}
+		r := []rune(msg)
+		if len(r) > 80 {
+			msg = string(r[:80]) + "…"
+		}
+		if msg != "" {
+			return code + "（" + msg + "）"
+		}
+		return code
+	}
+	return fmt.Sprintf("HTTP %d：%s", status, snippet(raw))
+}
+
+func betweenTag(s, tag string) string {
+	a, b := "<"+tag+">", "</"+tag+">"
+	i := strings.Index(s, a)
+	if i < 0 {
+		return ""
+	}
+	i += len(a)
+	j := strings.Index(s[i:], b)
+	if j < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[i : i+j])
 }
 
 // finishUpload 让夸克把这任务落账。少了这步，OSS 上有对象但网盘目录里看不到，

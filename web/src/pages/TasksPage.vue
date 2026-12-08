@@ -201,6 +201,18 @@ function needsRebind(j: JobRow) {
   return j.status === 'failed' && /cookie|失效|登录|授权|限流/i.test(j.error || '')
 }
 
+/**
+ * 早期失败记录把上游的整段 XML 存进了 error，直接展示是一屏标签。
+ * 这里就地提炼成「Code（Message 首句）」，新任务本来就只有一句人话，命中不到就原样返回。
+ */
+function prettyError(s: string) {
+  const code = /<Code>([^<]+)<\/Code>/i.exec(s)
+  if (!code) return s
+  const msg = /<Message>([^<]+)<\/Message>/i.exec(s)?.[1] ?? ''
+  const brief = msg.split(/\.\s*(Check|Please)/)[0].trim()
+  return `夸克拒绝了这次请求：${code[1]}${brief ? `（${brief}）` : ''}`
+}
+
 function statusText(j: JobRow) {
   if (j.status === 'done') return j.type === 'upload' && j.quick ? '已秒传' : '已完成'
   if (j.status === 'failed') return '失败'
@@ -302,8 +314,8 @@ onBeforeUnmount(() => {
         <span>点「下载到本机」才会拉到你电脑的下载目录。</span>
       </p>
 
-      <p v-if="j.error" class="err">
-        {{ j.error }}
+      <p v-if="j.error" class="err" :title="prettyError(j.error)">
+        <span class="etext">{{ prettyError(j.error) }}</span>
         <button v-if="needsRebind(j)" class="link" type="button" @click="router.push('/drives')">
           去重新绑定夸克账号
         </button>
@@ -582,6 +594,16 @@ h1 {
   margin: var(--sp-2) 0 0;
   font-size: var(--fz-caption);
   color: var(--warn);
+}
+
+/* 老任务里存着上游的整段 XML（早期把原文直接塞进 error），最多露三行，
+   全文留在 title 里悬停可看，别让一条失败记录占掉半屏。 */
+.etext {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
 }
 
 .missing {
