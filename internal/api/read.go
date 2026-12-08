@@ -212,9 +212,18 @@ func (s *Server) ensureBookRecord(ctx context.Context, sourceID int64, bookURL, 
 		return zero, bookErrOf(http.StatusBadRequest, "NO_BOOK_URL", "这条来源没有给出书籍详情页地址")
 	}
 
-	// 已经有了就直出：重复抓一遍目录会白白打一次源站
+	// 已经有了就直出：重复抓一遍目录会白白打一次源站。
+	// 但库里的书名可能是当年留下的「未命名」，而搜索页这次带了真实书名——
+	// 只修占位值，然后把修好的记录读出来返回，别让任务列表继续显示「未命名」。
 	if bsID, _, err := s.st.LookupBookSource(ctx, sourceID, bookURL); err == nil && bsID > 0 {
 		if ref, err := s.st.GetBookSourceRef(ctx, bsID); err == nil && ref.ChapterCount > 0 {
+			if hint := strings.TrimSpace(titleHint); hint != "" && isPlaceholderTitle(ref.Title) {
+				if err := s.st.SetBookTitleIfPlaceholder(ctx, bsID, hint); err == nil {
+					if fixed, err := s.st.GetBookSourceRef(ctx, bsID); err == nil {
+						return fixed, nil
+					}
+				}
+			}
 			return ref, nil
 		}
 	}
@@ -624,6 +633,12 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// isPlaceholderTitle 判断书名是否只是占位值，这种值值得被更可信的来源覆盖。
+func isPlaceholderTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	return t == "" || t == "未命名"
 }
 
 func firstNonEmpty(vals ...string) string {

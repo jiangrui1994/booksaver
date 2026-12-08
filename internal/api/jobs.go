@@ -38,11 +38,14 @@ type jobItem struct {
 	Quick      bool     `json:"quick,omitempty"`
 	FileName   string   `json:"fileName,omitempty"`
 	FileSize   int64    `json:"fileSize,omitempty"`
-	Download   string   `json:"downloadUrl,omitempty"`
-	Error      string   `json:"error,omitempty"`
-	CreatedAt  int64    `json:"createdAt"`
-	FinishedAt int64    `json:"finishedAt,omitempty"`
-	ElapsedMS  int64    `json:"elapsedMs,omitempty"`
+	// ServerPath 是文件在服务器上的位置（相对启动目录），因为「下载」是浏览器拉一份，
+	// 服务器上的原件还在原地；用户问「下载到哪了」得能回答出来。
+	ServerPath string `json:"serverPath,omitempty"`
+	Download   string `json:"downloadUrl,omitempty"`
+	Error      string `json:"error,omitempty"`
+	CreatedAt  int64  `json:"createdAt"`
+	FinishedAt int64  `json:"finishedAt,omitempty"`
+	ElapsedMS  int64  `json:"elapsedMs,omitempty"`
 }
 
 func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
@@ -120,11 +123,13 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 				it.Chapters = ref.ChapterCount
 			}
 		}
+		// 导出件的展示名跟下载接口保持一致：按书名给，别让人在列表里看到 job_22.epub
 		if j.Status == "done" {
 			path := s.exportPath(j.ID, payload.Format)
 			if st, err := os.Stat(path); err == nil {
-				it.FileName = baseName(path)
+				it.FileName = s.exportDisplayName(it.Title, payload.Format, j.ID)
 				it.FileSize = st.Size()
+				it.ServerPath = s.exportRelPath(baseName(path))
 				it.Download = "/api/v1/exports/" + strconv.FormatInt(j.ID, 10) + "/file"
 			}
 		}

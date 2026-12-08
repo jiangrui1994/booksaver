@@ -42,7 +42,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <span class="arrow">→</span>
       </button>
 
-      <p class="tip">两种都是后台任务：提交后可以在「任务」里看进度，导入网盘也不用等浏览器下载。</p>
+      <p class="tip">
+        两种都是后台任务：先生成到服务器的 <code>exports/</code> 目录，抓完到「任务」里点「下载到本机」取回，也可以直接存进网盘。
+      </p>
     </div>
   </section>
 </template>

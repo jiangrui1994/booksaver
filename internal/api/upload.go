@@ -90,10 +90,9 @@ func (s *Server) handleExportUpload(w http.ResponseWriter, r *http.Request) {
 	if ref, err := s.st.GetBookSourceRef(r.Context(), payload.BookSourceID); err == nil {
 		title = ref.Title
 	}
-	if strings.TrimSpace(in.Dir) == "" {
-		in.Dir = "BookSaver"
-	}
-
+	// 目录留空就是网盘根目录（主目录）：用户默认想看到文件，而不是我们替他造一层
+	// 从没听说过的 BookSaver；要归档就自己写路径。
+	in.Dir = cleanDrivePath(in.Dir)
 	jobID, err := s.st.CreateJob(r.Context(), store.JobTypeUpload, claims.UserID, store.UploadPayload{
 		ExportJobID: id, DriveID: in.DriveID, Dir: in.Dir,
 	})

@@ -183,7 +183,7 @@ async function download(b: SearchBook, format: 'txt' | 'epub') {
       format
     })
     dlJobId.value = job.jobId
-    dlMsg.value = `《${b.title}》${format.toUpperCase()} 已开始导出（任务 #${job.jobId}），章节正在后台抓取。`
+    dlMsg.value = `《${b.title}》${format.toUpperCase()} 已开始导出（任务 #${job.jobId}），章节正在后台抓取；抓完去「任务」里下载到本机。`
   } catch (e: any) {
     dlMsg.value = `《${b.title}》导出失败：${e?.message || '未知错误'}`
   } finally {
@@ -486,7 +486,6 @@ watch(
   <TransferDialog
     v-if="transferFor"
     :title="transferFor.title"
-    :default-dir="'BookSaver/' + transferFor.title"
     :share-url="transferFor.shareUrl"
     :passcode="transferFor.passcode"
     @close="transferFor = null"

@@ -104,10 +104,10 @@ const routes = {
   'search-share': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
   'search-tg': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
   'search-back': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
-  'transfer-dialog': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
-  'transfer-dirs': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
-  'transfer-preview': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
-  'transfer-done': '/?q=' + encodeURIComponent(process.env.SHOT_Q || '诡秘之主'),
+  'transfer-dialog': '/?q=' + encodeURIComponent(process.env.SHOT_SHARE_Q || '找到你的为什么'),
+  'transfer-dirs': '/?q=' + encodeURIComponent(process.env.SHOT_SHARE_Q || '找到你的为什么'),
+  'transfer-preview': '/?q=' + encodeURIComponent(process.env.SHOT_SHARE_Q || '找到你的为什么'),
+  'transfer-done': '/?q=' + encodeURIComponent(process.env.SHOT_SHARE_Q || '找到你的为什么'),
   sources: '/sources',
   'source-debug': '/sources?debug=' + (process.env.SHOT_DEBUG_ID || '1213'),
   shelf: '/shelf',
@@ -205,23 +205,25 @@ for (const name of shots) {
     })
     await sleep(2200)
   }
-  // 搜索结果卡上的「转存网盘」应该弹出转存面板（以前是个死按钮）
+  // 搜索结果卡上的「转存网盘」应该弹出转存面板（以前是个死按钮）；跳过灰的那种
   if (key === 'transfer-dialog' || key === 'transfer-dirs' || key === 'transfer-preview' || key === 'transfer-done') {
     await send('Runtime.evaluate', {
-      expression: "[...document.querySelectorAll('button')].find(b => b.textContent.includes('转存网盘'))?.click()"
+      expression:
+        "[...document.querySelectorAll('button')].find(b => b.textContent.includes('转存网盘') && !b.disabled)?.click()"
     })
     await sleep(1200)
   }
-  // 目录选择器：点开「选择目录」，再回到上一级，把网盘里的目录列表拍进来
+  // 目录选择器：点开「选择」，再进一层子目录，把面包屑和列表拍进来
   if (key === 'transfer-dirs') {
     await send('Runtime.evaluate', {
-      expression: "[...document.querySelectorAll('.panel button')].find(b => b.textContent.includes('选择目录'))?.click()"
+      expression: "[...document.querySelectorAll('.panel button')].find(b => b.textContent.trim() === '选择')?.click()"
     })
-    await sleep(1600)
+    await sleep(1800)
     await send('Runtime.evaluate', {
-      expression: "[...document.querySelectorAll('.browse button')].find(b => b.textContent.includes('上一级'))?.click()"
+      expression:
+        "[...document.querySelectorAll('.drow')].find(b => b.textContent.includes('BookSaver'))?.click()"
     })
-    await sleep(1400)
+    await sleep(1500)
     await send('Runtime.evaluate', {
       expression: "document.querySelector('.browse')?.scrollIntoView({ block: 'center' })"
     })

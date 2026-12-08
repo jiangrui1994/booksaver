@@ -22,7 +22,9 @@ const mock = ref(false)
 const driveId = ref<number | null>(null)
 const shareUrl = ref(props.shareUrl || '')
 const passcode = ref(props.passcode || '')
-const toDir = ref(props.defaultDir || 'BookSaver')
+/** 默认就是网盘根目录（主目录）。不替用户预置一个「BookSaver/书名」——
+ * 他打开「选择目录」想看到的是自己的文件夹，不是一个待创建的空路径。 */
+const toDir = ref(cleanPath(props.defaultDir || ''))
 /** 链接来自搜索结果时只读：用户不该自己去找链接 */
 const locked = computed(() => !!props.shareUrl)
 
@@ -31,7 +33,7 @@ const picked = ref<string[]>([])
 const previewing = ref(false)
 
 /* 目录选择：toDir 是最终要存到的地方，dirPath 是正在浏览的位置。
-   浏览到哪就把 toDir 设成哪——「点进去」本身就是选择，不用再点一次确认。 */
+   翻到哪就把 toDir 设成哪——「点进去」本身就是选择，不用再点一次确认。 */
 const browseOpen = ref(false)
 const browsing = ref(false)
 const dirs = ref<DriveDir[]>([])
@@ -48,6 +50,24 @@ let timer: number | undefined
 const usable = computed(() => drives.value.filter((d) => d.status !== 'expired'))
 const current = computed(() => drives.value.find((d) => d.id === driveId.value) || drives.value[0] || null)
 const done = computed(() => job.value?.status === 'done')
+
+/** 面包屑：根目录 + 每一级，最后一段是当前位置（不可点） */
+const crumbs = computed(() => {
+  const parts = dirPath.value ? dirPath.value.split('/') : []
+  const list = [{ name: '网盘根目录', path: '' }]
+  let acc = ''
+  for (const p of parts) {
+    acc = acc ? acc + '/' + p : p
+    list.push({ name: p, path: acc })
+  }
+  return list
+})
+
+/** 目录区是「当前要存到哪」，空值说人话 */
+const targetLabel = computed(() => toDir.value || '网盘根目录')
+
+/** 网盘里可能残留名字为 . / .. 的怪目录（早期版本建目录留下的），别摆给用户看 */
+const visibleDirs = computed(() => dirs.value.filter((d) => d.name !== '.' && d.name !== '..'))
 
 function stopPolling() {
   if (timer) window.clearInterval(timer)
@@ -169,27 +189,16 @@ function cleanPath(p: string) {
     .join('/')
 }
 
-function parentPath(p: string) {
-  const i = p.lastIndexOf('/')
-  return i >= 0 ? p.slice(0, i) : ''
-}
-
 async function loadDirs() {
   const d = current.value
   if (!d) return
   browsing.value = true
   dirErr.value = ''
   try {
-    // 目标路径还没建（新用户的 BookSaver 就是这种情况）时自动退到最近的已存在
-    // 上级：否则第一眼只有一句「还没建」，等于没给他看网盘里有什么。
-    for (let i = 0; i < 8; i++) {
-      const r = await listDriveDirs(d.id, dirPath.value)
-      dirs.value = r.dirs || []
-      dirParent.value = r.parent || ''
-      dirExists.value = r.exists !== false
-      if (dirExists.value || !dirPath.value) break
-      dirPath.value = r.parent || ''
-    }
+    const r = await listDriveDirs(d.id, dirPath.value)
+    dirs.value = r.dirs || []
+    dirParent.value = r.parent || ''
+    dirExists.value = r.exists !== false
   } catch (e: any) {
     dirs.value = []
     dirExists.value = false
@@ -209,9 +218,9 @@ async function toggleBrowse() {
     return
   }
   browseOpen.value = true
-  // 从「目标目录的父级」开始浏览：默认值是 BookSaver/书名，书名那层通常还没建，
-  // 直接停在它上面只会看到一句「还没建」，反而看不到网盘里真实有什么。
-  dirPath.value = parentPath(cleanPath(toDir.value))
+  // 从「当前选中的目录」开始浏览：默认是根目录，打开就是网盘真实的第一层，
+  // 不需要用户先看一句「这个目录还没建」。
+  dirPath.value = cleanPath(toDir.value)
   await loadDirs()
 }
 
@@ -224,6 +233,14 @@ async function enterDir(name: string) {
 async function goUpDir() {
   dirPath.value = dirParent.value
   toDir.value = dirPath.value
+  await loadDirs()
+}
+
+/** 点面包屑的任意一级 = 直接跳到那一层并选中它 */
+async function jumpTo(path: string) {
+  if (path === dirPath.value) return
+  dirPath.value = path
+  toDir.value = path
   await loadDirs()
 }
 
@@ -303,42 +320,82 @@ onBeforeUnmount(stopPolling)
         <input v-model="passcode" type="text" maxlength="8" placeholder="没有就留空" />
       </label>
 
-      <label class="f">
+      <div class="f">
         <span>存到目录</span>
         <div class="dirrow">
-          <input v-model="toDir" type="text" placeholder="留空就是网盘根目录" />
-          <button class="pick" type="button" @click="toggleBrowse">
-            {{ browseOpen ? '收起' : '选择目录' }}
+          <div class="dirbox">
+            <span class="dirico">📁</span>
+            <input v-model="toDir" type="text" placeholder="网盘根目录（主目录）" />
+            <button
+              v-if="toDir"
+              class="clr"
+              type="button"
+              title="清空 = 存到网盘主目录"
+              @click="toDir = ''"
+            >
+              ✕
+            </button>
+          </div>
+          <button class="pick" type="button" :class="{ on: browseOpen }" @click="toggleBrowse">
+            {{ browseOpen ? '收起' : '选择' }}
           </button>
         </div>
-      </label>
-      <p class="tip sm">留空 = 网盘根目录；写成 <code>BookSaver/书名</code> 也可以，缺的层级转存时会自动建。</p>
-
-      <div v-if="browseOpen" class="browse">
-        <div class="browse-head">
-          <button class="link" type="button" :disabled="!dirParent" @click="goUpDir">↑ 上一级</button>
-          <span class="crumb">{{ dirPath || '根目录' }}</span>
-        </div>
-        <p v-if="browsing" class="tip sm">正在读取网盘目录…</p>
-        <p v-else-if="dirErr" class="err">{{ dirErr }}</p>
-        <p v-else-if="!dirExists" class="tip sm">这个目录还没建，转存时会自动创建。</p>
-        <p v-else-if="!dirs.length" class="tip sm">这个目录下还没有子文件夹。</p>
-        <div v-else class="chips">
-          <button
-            v-for="d in dirs"
-            :key="d.fid"
-            class="chip"
-            type="button"
-            :title="joinDir(dirPath, d.name)"
-            @click="enterDir(d.name)"
-          >
-            📁 {{ d.name }}
-          </button>
-        </div>
-        <div class="acts-row">
-          <button class="mini" type="button" @click="useCurrentDir">用当前目录</button>
-        </div>
+        <p class="hint">
+          留空就存到网盘主目录；也可以写成 <code>BookSaver/书名</code>，缺的层级转存时自动建。
+        </p>
       </div>
+
+      <transition name="drop">
+        <div v-if="browseOpen" class="browse">
+          <div class="bbar">
+            <button class="up" type="button" :disabled="!dirParent" title="上一级" @click="goUpDir">↑</button>
+            <nav class="bcrumbs">
+              <template v-for="(c, i) in crumbs" :key="c.path">
+                <span v-if="i" class="bsep">/</span>
+                <button
+                  class="bcrumb"
+                  type="button"
+                  :class="{ on: i === crumbs.length - 1 }"
+                  :disabled="i === crumbs.length - 1"
+                  @click="jumpTo(c.path)"
+                >
+                  {{ c.name }}
+                </button>
+              </template>
+            </nav>
+          </div>
+
+          <div class="dlist">
+            <div v-if="browsing" class="dsk">
+              <span v-for="i in 3" :key="i" class="dsk-row" />
+            </div>
+            <p v-else-if="dirErr" class="dstate err">{{ dirErr }}</p>
+            <p v-else-if="!dirExists" class="dstate">
+              这一层还没建，转存时会自动创建。回上一级能看到已有的文件夹。
+            </p>
+            <p v-else-if="!visibleDirs.length" class="dstate">这里没有子文件夹，可以直接存进来。</p>
+            <template v-else>
+              <button
+                v-for="d in visibleDirs"
+                :key="d.fid"
+                class="drow"
+                type="button"
+                :title="joinDir(dirPath, d.name)"
+                @click="enterDir(d.name)"
+              >
+                <span class="dico">📁</span>
+                <span class="dname">{{ d.name }}</span>
+                <span class="dgo">进入 →</span>
+              </button>
+            </template>
+          </div>
+
+          <div class="bfoot">
+            <span class="btarget">存到：<b>{{ targetLabel }}</b></span>
+            <button class="bok" type="button" @click="useCurrentDir">就放这里</button>
+          </div>
+        </div>
+      </transition>
 
       <p v-if="!usable.length" class="err">当前账号 Cookie 已失效，先去「网盘」页重新绑定。</p>
       <p v-if="mock" class="tip sm">模拟盘模式：不会真的连夸克，文件写到 <code>data/mockdrive/</code>。</p>
@@ -465,8 +522,8 @@ onBeforeUnmount(stopPolling)
   margin-bottom: 5px;
 }
 
-.f input,
-.f select {
+.f > input,
+.f > select {
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
@@ -478,13 +535,13 @@ onBeforeUnmount(stopPolling)
   border-radius: var(--r-6);
 }
 
-.f input:focus,
-.f select:focus {
+.f > input:focus,
+.f > select:focus {
   outline: none;
   border-color: var(--accent);
 }
 
-.f input.locked {
+.f > input.locked {
   background: var(--surface);
   color: var(--ink-3);
   border-style: dashed;
@@ -502,40 +559,265 @@ onBeforeUnmount(stopPolling)
   align-items: center;
 }
 
-.dirrow input {
+/* 输入框换成「带文件夹图标的一整块」：看着像目录选择器，而不是一个裸输入框 */
+.dirbox {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  transition: border-color 120ms ease;
+}
+
+.dirbox:focus-within {
+  border-color: var(--accent);
+}
+
+.dirico {
+  flex: 0 0 auto;
+  font-size: 13px;
+  opacity: 0.7;
+}
+
+.dirbox input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  font-size: var(--fz-body-s);
+  color: var(--ink);
+}
+
+.dirbox input:focus {
+  outline: none;
+}
+
+.clr {
+  flex: 0 0 auto;
+  border: 0;
+  background: none;
+  padding: 2px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.clr:hover {
+  color: var(--warn);
 }
 
 .pick {
   flex: 0 0 auto;
-  padding: 8px 10px;
+  height: 34px;
+  padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-6);
   background: var(--surface-2);
   color: var(--ink-2);
   font-family: inherit;
-  font-size: var(--fz-caption);
+  font-size: var(--fz-body-s);
   cursor: pointer;
   white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.pick:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pick.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.hint {
+  margin: 6px 0 0;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  line-height: 1.7;
+}
+
+.hint code {
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--surface-2);
 }
 
 .browse {
   margin: 0 0 var(--sp-3);
-  padding: var(--sp-2) var(--sp-3) var(--sp-3);
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--line);
   border-radius: var(--r-6);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+/* 面包屑：每一级都能点，当前那级不可点（点了也没意义） */
+.bbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-2);
   background: var(--surface-2);
 }
 
-.browse-head {
-  display: flex;
-  gap: var(--sp-3);
-  align-items: center;
-  margin-bottom: var(--sp-2);
+.up {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
 }
 
-.crumb {
+.up:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.bcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px;
+  min-width: 0;
+}
+
+.bcrumb {
+  max-width: 150px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-family: inherit;
+  font-size: var(--fz-caption);
+  color: var(--ink-2);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bcrumb:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.bcrumb.on {
+  color: var(--ink);
+  font-weight: 600;
+  cursor: default;
+}
+
+.bsep {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+/* 固定高度 + 滚动：换目录时面板不会跟着长高变矮，视觉上就「不跳」 */
+.dlist {
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.drow {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--r-6);
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.drow:hover {
+  background: var(--surface-2);
+}
+
+.dico {
+  font-size: 14px;
+}
+
+.dname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fz-body-s);
+  color: var(--ink);
+}
+
+.dgo {
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+
+.drow:hover .dgo {
+  opacity: 1;
+  color: var(--accent);
+}
+
+.dstate {
+  margin: 0;
+  padding: 12px 10px;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  line-height: 1.7;
+}
+
+.dstate.err {
+  color: var(--warn);
+}
+
+/* 加载用骨架行，而不是「正在读取…」四个字——高度一样，切换时不闪 */
+.dsk {
+  padding: 4px;
+}
+
+.dsk-row {
+  display: block;
+  height: 30px;
+  margin-bottom: 2px;
+  border-radius: var(--r-6);
+  background: linear-gradient(90deg, var(--surface-2), var(--surface));
+}
+
+.bfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 7px 10px;
+  border-top: 1px solid var(--line-2);
+  background: var(--surface-2);
+}
+
+.btarget {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -544,32 +826,32 @@ onBeforeUnmount(stopPolling)
   color: var(--ink-3);
 }
 
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-height: 150px;
-  overflow-y: auto;
+.btarget b {
+  color: var(--ink-2);
+  font-weight: 500;
 }
 
-.chip {
-  max-width: 100%;
-  padding: 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--ink-2);
+.bok {
+  flex: 0 0 auto;
+  padding: 5px 11px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-6);
+  background: var(--accent);
+  color: #fff;
   font-family: inherit;
   font-size: var(--fz-caption);
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.chip:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+.drop-enter-active,
+.drop-leave-active {
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.drop-enter-from,
+.drop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .acts-row {

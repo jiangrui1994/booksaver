@@ -101,6 +101,7 @@ async function again(j: JobRow) {
 
 function save(j: JobRow) {
   void downloadExport(j.jobId, j.fileName || `job_${j.jobId}.${j.format || 'txt'}`)
+  notice.value = `已开始下载「${j.fileName || '导出文件'}」，会存到你浏览器的默认下载目录（一般在「下载 / Downloads」里）。`
 }
 
 // openUpload 先拉一次网盘账号：没绑过就直接把用户送去绑定页，
@@ -108,7 +109,7 @@ function save(j: JobRow) {
 async function openUpload(j: JobRow) {
   error.value = ''
   notice.value = ''
-  uploadDir.value = j.toDir || 'BookSaver'
+  uploadDir.value = j.toDir || ''
   try {
     if (!drives.value.length) {
       drives.value = (await listDrives()).items || []
@@ -133,7 +134,7 @@ async function submitUpload(j: JobRow) {
   notice.value = ''
   try {
     const r = await uploadExport(j.jobId, uploadDrive.value, uploadDir.value)
-    notice.value = `已开始上传「${r.fileName}」（${size(r.fileSize)}）→ ${r.dir}，进度在下面这条任务里`
+    notice.value = `已开始上传「${r.fileName}」（${size(r.fileSize)}）→ ${r.dir || '网盘主目录'}，进度在下面这条任务里`
     uploadFor.value = null
     await load(true)
   } catch (e: any) {
@@ -256,6 +257,14 @@ onBeforeUnmount(() => {
         <span v-if="j.fileSize">文件 <b class="num">{{ size(j.fileSize) }}</b></span>
       </p>
 
+      <!-- 「下载到哪」是真实的困惑：搜索页那个按钮只是下单，文件先落在服务器上。
+           把服务器上的位置明写出来，别让人去浏览器的下载记录里白找。 -->
+      <p v-if="j.type === 'export' && j.status === 'done' && j.fileName" class="where">
+        <span class="wname">{{ j.fileName }}</span>
+        <span v-if="j.serverPath">服务器：<code>{{ j.serverPath }}</code></span>
+        <span>点「下载到本机」才会拉到你电脑的下载目录。</span>
+      </p>
+
       <p v-if="j.error" class="err">{{ j.error }}</p>
 
       <div v-if="j.failedTitles && j.failedTitles.length" class="missing">
@@ -271,7 +280,7 @@ onBeforeUnmount(() => {
         <span class="ts">{{ when(j.createdAt) }}<template v-if="j.finishedAt"> → {{ when(j.finishedAt) }}</template></span>
         <div class="btns">
           <AppButton v-if="j.status === 'done' && j.downloadUrl" size="sm" variant="primary" @click="save(j)">
-            下载
+            下载到本机
           </AppButton>
           <AppButton
             v-if="j.type === 'export' && j.status === 'done' && j.downloadUrl"
@@ -312,10 +321,10 @@ onBeforeUnmount(() => {
         </label>
         <label class="fld">
           <span>目录</span>
-          <input v-model.trim="uploadDir" placeholder="BookSaver" />
+          <input v-model.trim="uploadDir" placeholder="留空 = 网盘主目录" />
         </label>
         <p class="hint">
-          目录不存在会自动建。同名文件夸克可能直接覆盖或拒绝，取决于账号策略。
+          留空就传到网盘主目录；目录不存在会自动建。同名文件夸克可能直接覆盖或拒绝，取决于账号策略。
         </p>
         <div class="panel-acts">
           <AppButton size="sm" variant="primary" :disabled="uploading || !uploadDrive" @click="submitUpload(j)">
@@ -475,6 +484,36 @@ h1 {
   margin: var(--sp-3) 0 0;
   font-size: var(--fz-caption);
   color: var(--ink-3);
+}
+
+/* 文件落点：文件名醒目、路径用等宽字体，整行不抢主按钮的注意力 */
+.where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-3);
+  margin: var(--sp-2) 0 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-6);
+  background: var(--surface-2);
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
+  line-height: 1.7;
+}
+
+.where .wname {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.where code {
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 5px;
 }
 
 .stats b {

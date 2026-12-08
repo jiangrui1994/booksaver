@@ -303,6 +303,25 @@ func (s *Store) GetBookSourceRef(ctx context.Context, bsID int64) (BookSourceRef
 	return ref, err
 }
 
+// SetBookTitleIfPlaceholder 只在书名还是占位值时覆盖。
+//
+// 为什么需要：从搜索页直接下载的书，如果库里早有记录（之前从阅读页建过档、当时详情页
+// 规则失配留下了「未命名」），ensureBookRecord 的快路径会直接复用旧记录，搜索页带过来的
+// 真实书名就被丢掉了——结果任务列表、导出文件名全是「未命名」。这里给一条只修占位值的
+// 通道：真书名一旦有了，就再也不该被覆盖成别的（不同源对同一本书可能叫法不同）。
+func (s *Store) SetBookTitleIfPlaceholder(ctx context.Context, bsID int64, title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" || title == "未命名" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE books SET title = ?, title_norm = ?, updated_at = ?
+		WHERE (title = '' OR title = '未命名')
+		  AND id = (SELECT book_id FROM book_sources WHERE id = ?)`,
+		title, normalizeForMatch(title), time.Now().Unix(), bsID)
+	return err
+}
+
 // AddShelf 把书放进书架（幂等）。
 func (s *Store) AddShelf(ctx context.Context, userID, bookID int64) error {
 	_, err := s.db.ExecContext(ctx,

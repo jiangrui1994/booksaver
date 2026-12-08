@@ -154,6 +154,7 @@ type exportStatus struct {
 	FailedTitles []string `json:"failedTitles,omitempty"`
 	FileName     string   `json:"fileName,omitempty"`
 	FileSize     int64    `json:"fileSize,omitempty"`
+	ServerPath   string   `json:"serverPath,omitempty"`
 	Error        string   `json:"error,omitempty"`
 	ElapsedMS    int64    `json:"elapsedMs,omitempty"`
 	Download     string   `json:"downloadUrl,omitempty"`
@@ -203,18 +204,20 @@ func (s *Server) handleExportGet(w http.ResponseWriter, r *http.Request) {
 			resp.FailedTitles = stat.FailedTitles
 		}
 	}
-	if job.Status == "done" {
-		path := s.exportPath(job.ID, payload.Format)
-		if st, err := os.Stat(path); err == nil {
-			resp.FileName = filepath.Base(path)
-			resp.FileSize = st.Size()
-			resp.Download = fmt.Sprintf("/api/v1/exports/%d/file", job.ID)
-			resp.ElapsedMS = job.FinishedAt.Sub(job.CreatedAt).Milliseconds()
-		}
-	}
+	// 书名要先读出来，下面算展示文件名和下载响应时都要用
 	if ref, err := s.st.GetBookSourceRef(r.Context(), payload.BookSourceID); err == nil {
 		resp.Title = ref.Title
 		resp.Chapters = ref.ChapterCount
+	}
+	if job.Status == "done" {
+		path := s.exportPath(job.ID, payload.Format)
+		if st, err := os.Stat(path); err == nil {
+			resp.FileName = s.exportDisplayName(resp.Title, payload.Format, job.ID)
+			resp.FileSize = st.Size()
+			resp.ServerPath = s.exportRelPath(baseName(path))
+			resp.Download = fmt.Sprintf("/api/v1/exports/%d/file", job.ID)
+			resp.ElapsedMS = job.FinishedAt.Sub(job.CreatedAt).Milliseconds()
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -251,10 +254,11 @@ func (s *Server) handleExportDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusNotFound, "FILE_MISSING", "文件已被清理，请重新导出")
 		return
 	}
-	name := fmt.Sprintf("book_%d.%s", job.ID, payload.Format)
+	title := ""
 	if ref, err := s.st.GetBookSourceRef(r.Context(), payload.BookSourceID); err == nil {
-		name = export.SafeName(ref.Title) + "." + payload.Format
+		title = ref.Title
 	}
+	name := s.exportDisplayName(title, payload.Format, job.ID)
 	w.Header().Set("Content-Type", contentTypeOf(payload.Format))
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
 		asciiFallback(name), urlEscape(name)))
@@ -269,6 +273,26 @@ func (s *Server) exportDir() string {
 
 func (s *Server) exportPath(jobID int64, format string) string {
 	return filepath.Join(s.exportDir(), fmt.Sprintf("job_%d.%s", jobID, format))
+}
+
+// exportDisplayName 是给人看的文件名：书名 + 扩展名。
+// 落盘名仍然是 job_<id>（不会重名、删除任务时也好定位），只有展示和下载用这个。
+func (s *Server) exportDisplayName(title, format string, jobID int64) string {
+	base := export.SafeName(strings.TrimSpace(title))
+	if base == "" || base == "未命名" {
+		return fmt.Sprintf("job_%d.%s", jobID, format)
+	}
+	return base + "." + format
+}
+
+// exportRelPath 把出口位置折成相对启动目录的样子（如 data/exports/诡秘之主.epub）。
+// 不返回绝对路径，但自建用户要能顺着它去文件夹里找到原件。
+func (s *Server) exportRelPath(name string) string {
+	abs := filepath.Join(s.exportDir(), name)
+	if rel, err := filepath.Rel(".", abs); err == nil && !strings.HasPrefix(rel, "..") {
+		return filepath.ToSlash(rel)
+	}
+	return name
 }
 
 // runExport 是任务主体：并发抓章 → 拼文件 → 原子落盘。

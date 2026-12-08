@@ -456,6 +456,7 @@ export interface ExportJob {
   failedTitles?: string[]
   fileName?: string
   fileSize?: number
+  serverPath?: string
   error?: string
   elapsedMs?: number
   downloadUrl?: string
@@ -484,6 +485,8 @@ export interface JobRow {
   quick?: boolean
   fileName?: string
   fileSize?: number
+  /** 文件在服务器上的位置（如 data/exports/诡秘之主.epub）——「下载」只是浏览器拉一份副本 */
+  serverPath?: string
   downloadUrl?: string
   error?: string
   createdAt: number
@@ -543,8 +546,8 @@ export function deleteJob(jobId: number) {
   return request<{ ok: boolean }>(`/api/v1/jobs/${jobId}`, { method: 'DELETE' })
 }
 
-/** 把导出产物推到自己的网盘（不经过浏览器下载再上传） */
-export function uploadExport(exportJobId: number, driveId: number, dir = 'BookSaver') {
+/** 把导出产物推到自己的网盘（不经过浏览器下载再上传）；dir 留空 = 网盘主目录 */
+export function uploadExport(exportJobId: number, driveId: number, dir = '') {
   return request<{ jobId: number; status: string; fileName: string; fileSize: number; dir: string }>(
     `/api/v1/exports/${exportJobId}/upload`,
     { method: 'POST', body: JSON.stringify({ driveId, dir }) }
