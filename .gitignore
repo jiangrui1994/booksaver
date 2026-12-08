@@ -7,8 +7,8 @@ data/
 
 # 编译产物
 bin/
-booksaver
-booksaver.exe
+/booksaver
+/booksaver.exe
 
 # 前端
 node_modules/
