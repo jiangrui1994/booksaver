@@ -11,6 +11,8 @@ import (
 
 	"github.com/booksaver/booksaver/internal/auth"
 	"github.com/booksaver/booksaver/internal/config"
+	"github.com/booksaver/booksaver/internal/netguard"
+	"github.com/booksaver/booksaver/internal/source/legado"
 	"github.com/booksaver/booksaver/internal/store"
 )
 
@@ -20,15 +22,23 @@ type Server struct {
 	webFS fs.FS
 	// 封面代理专用：不跟随重定向到奇怪的地方，超时也短一点
 	imgClient *http.Client
+	// netGuard 拦住书源/远程导入去访问内网（SSRF）。
+	// 书源是用户导入的，任何能导入源的人都能把源指到 127.0.0.1:8080。
+	netGuard *netguard.Guard
 }
 
 func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
+	guard := netguard.New(cfg.AllowPrivateSources)
 	return &Server{
-		cfg:   cfg,
-		st:    st,
-		webFS: webFS,
+		cfg:      cfg,
+		st:       st,
+		webFS:    webFS,
+		netGuard: guard,
 		imgClient: &http.Client{
 			Timeout: 10 * time.Second,
+			// 封面代理有 host 预检，但预检与真正连接之间仍有 DNS rebinding 窗口，
+			// 这里再加一道拨号级守卫，两个都过才算放行。
+			Transport: guard.Transport(false, 16),
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 3 {
 					return http.ErrUseLastResponse
@@ -37,6 +47,12 @@ func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
 			},
 		},
 	}
+}
+
+// engine 造一个带 SSRF 守卫的书源引擎。所有抓取都必须经过这里，
+// 不要在图省事的地方直接 legado.NewEngine()——那样守卫就被绕过了。
+func (s *Server) engine() *legado.Engine {
+	return legado.NewEngineWithGuard(s.netGuard)
 }
 
 func (s *Server) Handler() http.Handler {

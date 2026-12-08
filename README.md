@@ -91,6 +91,7 @@ docker compose up -d --build
 | `BOOKSAVER_WEB_DIR` | 空 | 开发时指向 `web/dist` 用磁盘前端，生产走内嵌 |
 | `BOOKSAVER_TG_BASE` | `https://t.me` | 频道预览页根地址；测试可指向本地假站 |
 | `BOOKSAVER_TG_PROXY` | 空 | 抓 t.me 用的 HTTP 代理（如 `http://127.0.0.1:7890`）；墙内直连必超时 |
+| `BOOKSAVER_ALLOW_PRIVATE_SOURCES` | `false` | 是否允许书源/远程导入访问内网地址。默认拦（防 SSRF）；只有在本机调试自建源时才设 `true` |
 
 ## 子命令
 

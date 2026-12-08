@@ -52,7 +52,7 @@ type importResponse struct {
 // handleSourceImport 支持三种入口：上传文件、贴远程 URL、直接贴 JSON 文本。
 func (s *Server) handleSourceImport(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	data, err := readImportPayload(w, r)
+	data, err := s.readImportPayload(w, r)
 	if err != nil {
 		var apiErr *inputError
 		if errors.As(err, &apiErr) {
@@ -115,7 +115,7 @@ type inputError struct {
 
 func (e *inputError) Error() string { return e.message }
 
-func readImportPayload(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+func (s *Server) readImportPayload(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	ct := r.Header.Get("Content-Type")
 
 	if strings.HasPrefix(ct, "multipart/form-data") {
@@ -139,14 +139,15 @@ func readImportPayload(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 		return []byte(in.Data), nil
 	}
 	if strings.TrimSpace(in.URL) != "" {
-		return fetchRemoteSource(in.URL)
+		return s.fetchRemoteSource(in.URL)
 	}
 	return nil, &inputError{http.StatusBadRequest, "NO_INPUT", "请提供文件、url 或 data"}
 }
 
 // fetchRemoteSource 拉取远程书源。只允许 http/https，并限制体积与耗时。
-// 注意：这是管理员接口，入口本身不对外开放；后续如开放给普通用户，需要补 SSRF 内网地址拦截。
-func fetchRemoteSource(raw string) ([]byte, error) {
+// 走 s.netGuard 的 Transport：URL 里的域名可能解析到内网，也可能 302 跳到内网，
+// 所以拦截放在拨号那一刻，而不是解析 URL 的时候。
+func (s *Server) fetchRemoteSource(raw string) ([]byte, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, &inputError{http.StatusBadRequest, "BAD_URL", "只支持 http/https 地址"}
@@ -162,7 +163,17 @@ func fetchRemoteSource(raw string) ([]byte, error) {
 	req.Header.Set("User-Agent", "BookSaver/0.1 (+https://github.com/booksaver/booksaver)")
 	req.Header.Set("Accept", "application/json,*/*")
 
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Timeout:   importTimeout,
+		Transport: s.netGuard.Transport(false, 4),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &inputError{http.StatusBadGateway, "FETCH_FAILED", "拉取失败：" + err.Error()}
 	}
@@ -291,7 +302,7 @@ func (s *Server) handleSourceProbe(w http.ResponseWriter, r *http.Request) {
 	for _, t := range targets {
 		pt = append(pt, probe.Target{ID: t.ID, URL: t.URL})
 	}
-	results := probe.Run(r.Context(), pt, 12, probe.DefaultTimeout)
+	results := probe.Run(r.Context(), pt, 12, probe.DefaultTimeout, s.netGuard)
 
 	updates := make([]store.ProbeUpdate, 0, len(results))
 	for _, res := range results {

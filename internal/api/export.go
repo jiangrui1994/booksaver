@@ -249,7 +249,7 @@ func (s *Server) runExport(jobID, userID int64, ref store.BookSourceRef, format 
 		fail("BAD_SOURCE", "书源配置无法解析："+perr.Error())
 		return
 	}
-	engine := legado.NewEngine()
+	engine := s.engine()
 
 	bodies := make([]string, len(chapters))
 	cached := make([]bool, len(chapters))

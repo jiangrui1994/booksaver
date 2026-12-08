@@ -31,24 +31,29 @@ type Config struct {
 	// TGInterval > 0 时服务进程自己定时抓频道（替代外部 crontab）。
 	// 0 表示只在页面/CLI 手动触发。
 	TGInterval time.Duration
+	// AllowPrivateSources 允许书源/远程导入访问内网地址。
+	// 默认 false：书源是用户导入的，别人可以往里塞 http://127.0.0.1:8080/admin 这类地址，
+	// 服务端去抓就等于把内网暴露给任何能导入源的人。只有自托管抓自己局域网书源时才该打开。
+	AllowPrivateSources bool
 }
 
 const devSecret = "dev-insecure-secret-change-me-32bytes!"
 
 func Load() (*Config, error) {
 	c := &Config{
-		Addr:          env("BOOKSAVER_ADDR", ":8080"),
-		DBPath:        env("BOOKSAVER_DB", "./data/booksaver.db"),
-		Secret:        os.Getenv("BOOKSAVER_SECRET"),
-		AdminUser:     env("BOOKSAVER_ADMIN_USER", "admin"),
-		AdminPassword: os.Getenv("BOOKSAVER_ADMIN_PASSWORD"),
-		AllowRegister: envBool("BOOKSAVER_ALLOW_REGISTER", false),
-		LogLevel:      env("BOOKSAVER_LOG_LEVEL", "info"),
-		WebDir:        os.Getenv("BOOKSAVER_WEB_DIR"),
-		DriveMock:     envBool("BOOKSAVER_DRIVE_MOCK", false),
-		TGBase:        env("BOOKSAVER_TG_BASE", "https://t.me"),
-		TGProxy:       os.Getenv("BOOKSAVER_TG_PROXY"),
-		TGInterval:    envDuration("BOOKSAVER_TG_SYNC_INTERVAL", 0),
+		Addr:                env("BOOKSAVER_ADDR", ":8080"),
+		DBPath:              env("BOOKSAVER_DB", "./data/booksaver.db"),
+		Secret:              os.Getenv("BOOKSAVER_SECRET"),
+		AdminUser:           env("BOOKSAVER_ADMIN_USER", "admin"),
+		AdminPassword:       os.Getenv("BOOKSAVER_ADMIN_PASSWORD"),
+		AllowRegister:       envBool("BOOKSAVER_ALLOW_REGISTER", false),
+		LogLevel:            env("BOOKSAVER_LOG_LEVEL", "info"),
+		WebDir:              os.Getenv("BOOKSAVER_WEB_DIR"),
+		DriveMock:           envBool("BOOKSAVER_DRIVE_MOCK", false),
+		TGBase:              env("BOOKSAVER_TG_BASE", "https://t.me"),
+		TGProxy:             os.Getenv("BOOKSAVER_TG_PROXY"),
+		TGInterval:          envDuration("BOOKSAVER_TG_SYNC_INTERVAL", 0),
+		AllowPrivateSources: envBool("BOOKSAVER_ALLOW_PRIVATE_SOURCES", false),
 	}
 	if c.Secret == "" {
 		c.Secret = devSecret

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/booksaver/booksaver/internal/netguard"
 	"golang.org/x/net/html/charset"
 )
 
@@ -29,17 +30,28 @@ type Engine struct {
 	MaxBody int64
 }
 
-// NewEngine 构造默认引擎：单站 10s 超时、最多读 8MB 响应体。
+// NewEngine 构造默认引擎：单站 12s 超时、最多读 8MB 响应体。
 //
 // TLS 校验是关掉的：书源站点大量使用自签或过期证书，Legado 生态里同样不做校验，
 // 否则一半的源会直接连不上。这里只读取公开页面，不涉及任何凭据传输。
+//
+// 不带 SSRF 守卫，只给测试和 CLI 用；服务端一律走 NewEngineWithGuard。
 func NewEngine() *Engine {
+	return NewEngineWithGuard(nil)
+}
+
+// NewEngineWithGuard 造一个带 SSRF 守卫的引擎：书源地址是用户导入的，
+// 别人能往源里塞内网地址，拨号前必须拦一遍。guard 为 nil 时等同于 NewEngine。
+func NewEngineWithGuard(guard *netguard.Guard) *Engine {
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 见上
 		MaxIdleConns:        128,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     60 * time.Second,
 		DisableCompression:  false,
+	}
+	if guard != nil {
+		tr.DialContext = guard.DialContext
 	}
 	return &Engine{
 		Client: &http.Client{

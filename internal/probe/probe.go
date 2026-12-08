@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/booksaver/booksaver/internal/netguard"
 )
 
 // 探测结论
@@ -43,7 +45,8 @@ type Result struct {
 const DefaultTimeout = 8 * time.Second
 
 // Run 并发探测，concurrency 上限 24，避免把出口带宽打满。
-func Run(ctx context.Context, targets []Target, concurrency int, timeout time.Duration) []Result {
+// guard 用来拦内网地址（书源是用户导入的，不能拿服务器当跳板）。
+func Run(ctx context.Context, targets []Target, concurrency int, timeout time.Duration, guard *netguard.Guard) []Result {
 	if concurrency <= 0 {
 		concurrency = 12
 	}
@@ -54,14 +57,19 @@ func Run(ctx context.Context, targets []Target, concurrency int, timeout time.Du
 		timeout = DefaultTimeout
 	}
 
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 15 * time.Second,
+	}
+	if guard != nil {
+		dialer.Control = guard.Control
+	}
+
 	client := &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   5 * time.Second,
-				KeepAlive: 15 * time.Second,
-			}).DialContext,
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           dialer.DialContext,
 			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true}, // 书源站点证书普遍不规范
 			TLSHandshakeTimeout:   5 * time.Second,
 			MaxIdleConns:          concurrency * 2,

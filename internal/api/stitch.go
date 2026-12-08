@@ -111,7 +111,7 @@ func (s *Server) stitchInto(ctx context.Context, ref store.BookSourceRef, mainCh
 		if perr != nil {
 			continue
 		}
-		engine := legado.NewEngine()
+		engine := s.engine()
 
 		filled := 0
 		left := missing[:0]
@@ -196,7 +196,7 @@ func (s *Server) ensureSiblingToc(ctx context.Context, sib store.BookSourceRef) 
 
 	cctx, cancel := context.WithTimeout(ctx, tocTimeout)
 	defer cancel()
-	engine := legado.NewEngine()
+	engine := s.engine()
 	detail, err := engine.BookInfo(cctx, &src, sib.BookURL)
 	if err != nil {
 		slog.Debug("缝合：兄弟源详情页失败", "source", sibName, "err", err)

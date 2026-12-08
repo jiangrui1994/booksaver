@@ -113,7 +113,7 @@ func (s *Server) handleTOC(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), tocTimeout)
 	defer cancel()
 
-	engine := legado.NewEngine()
+	engine := s.engine()
 	detail, err := engine.BookInfo(ctx, &src, bookURL)
 	if err != nil {
 		slog.Debug("取详情失败", "source", name, "url", bookURL, "err", err)
@@ -318,7 +318,7 @@ func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), chapterTimeout)
 	defer cancel()
 
-	engine := legado.NewEngine()
+	engine := s.engine()
 
 	// 从请求的这一章开始，抓不到就往后再试。几个真实场景：
 	// - 首章是「版权声明 / 站点公告」，规则抓回来是空的；

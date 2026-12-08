@@ -143,7 +143,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	})
 	flusher.Flush()
 
-	engine := legado.NewEngine()
+	engine := s.engine()
 	results := make(chan sourceResult, len(sources))
 	sem := make(chan struct{}, searchWorkers)
 

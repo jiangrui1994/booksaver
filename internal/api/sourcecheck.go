@@ -69,7 +69,7 @@ func (s *Server) handleSourceCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
-	engine := legado.NewEngine()
+	engine := s.engine()
 	results := make([]ruleCheckItem, 0, len(targets))
 	checks := make([]store.RuleCheck, 0, len(targets))
 
@@ -184,7 +184,7 @@ func (s *Server) handleSourceDebug(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 
-	trace := legado.NewEngine().DebugSearch(ctx, &src, keyword)
+	trace := s.engine().DebugSearch(ctx, &src, keyword)
 
 	// 调试结果顺手回写到体检字段，省得用户在两个按钮之间来回点
 	status := "fail"
