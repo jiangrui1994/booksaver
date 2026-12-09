@@ -90,6 +90,39 @@ func TestEvalJSON(t *testing.T) {
 	}
 }
 
+// $..content 是取正文的常见写法（米读小说的正文响应是分段数组），
+// 以前把递归下降当普通一层，结果正文静默为空。
+func TestEvalJSONRecursiveDescent(t *testing.T) {
+	raw := `[{"content":"第一段","keywords":[{"word":"洗衣机"}]},{"content":"第二段"}]`
+	d := NewDoc([]byte(raw))
+	got := d.Eval(`$..content`)
+	if len(got) != 2 || got[0] != "第一段" || got[1] != "第二段" {
+		t.Fatalf("递归下降取正文失败: %v", got)
+	}
+	// 嵌套层级也要能挖到
+	raw2 := `{"data":{"list":[{"content":"a"},{"content":"b"}]}}`
+	got2 := NewDoc([]byte(raw2)).Eval(`$..content`)
+	if len(got2) != 2 || got2[0] != "a" {
+		t.Fatalf("递归下降嵌套失败: %v", got2)
+	}
+}
+
+// 章节地址里夹 {$.字段} 单花括号占位是书源常见写法（米读小说就是）。
+// 以前整条规则当成选择器，目录每章地址都是空，读正文必然失败。
+func TestEvalTextTemplateURL(t *testing.T) {
+	raw := `{"bookId":"7e08","chapterId":"9813","content_md5":"5c20"}`
+	d := NewDoc([]byte(raw))
+	got := firstOf(d.Eval(`https://book.demo.test/ch/{$.bookId}_{$.chapterId}.txt?md5={$.content_md5}`))
+	want := "https://book.demo.test/ch/7e08_9813.txt?md5=5c20"
+	if got != want {
+		t.Fatalf("占位没展开：想得到 %q，实际 %q", want, got)
+	}
+	// 取不到的字段不能拼出半截 URL，整条应该没结果
+	if got := firstOf(d.Eval(`https://book.demo.test/ch/{$.missing}.txt`)); got != "" {
+		t.Fatalf("缺字段时应返回空，实际 %q", got)
+	}
+}
+
 func TestEvalFallbackAndConcat(t *testing.T) {
 	d := newDemoDoc()
 	got := firstOf(d.Eval(`@css:.missing@text || @css:.item!0 h3 a@text`))

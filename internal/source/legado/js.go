@@ -281,8 +281,12 @@ func encodeURIComponent(s string) string {
 // jsRuleKind 判断一条规则属于哪种 JS 形态。
 func jsRuleKind(raw string) (kind, code, prefix string) {
 	trimmed := strings.TrimSpace(raw)
-	if strings.HasPrefix(trimmed, "@js:") {
-		return "js", strings.TrimSpace(trimmed[len("@js:"):]), ""
+	// @js: 有两种写法：整条规则的前缀，或者接在选择器后面当加工步骤。
+	// 后者在真实书源里很常见，比如米读小说：
+	//   $.book_id@js:"https://book.midukanshukan.com/book/chapter_list/100/" + result + ".txt"
+	// 只认前缀的话整条规则会被当成选择器，静默返回空——书能搜到但「读这本」是灰的。
+	if i := strings.Index(trimmed, "@js:"); i >= 0 {
+		return "js", strings.TrimSpace(trimmed[i+len("@js:"):]), strings.TrimSpace(trimmed[:i])
 	}
 	if i := strings.Index(trimmed, "<js>"); i >= 0 {
 		if j := strings.Index(trimmed[i:], "</js>"); j >= 0 {

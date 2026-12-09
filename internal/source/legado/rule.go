@@ -361,10 +361,72 @@ func (d *Doc) evalAlt(cur []node, alt string) []string {
 	return base
 }
 
+// evalTextTemplate 处理「文本里夹 JSON/选择器占位」的规则，例如米读小说的章节地址：
+//
+//	https://book.midukanshu.com/book/chapter/segment/master/{$.bookId}_{$.chapterId}.txt?md5={$.content_md5}
+//
+// 这种单花括号占位在书源里很常见（不是 {{}} 那种 JS 模板）。以前整条规则被当成
+// 选择器，一个都匹配不到，目录里每章的地址都是空——目录能显示 295 章，点进去全报正文为空。
+func (d *Doc) evalTextTemplate(cur []node, seg string) ([]string, bool) {
+	if !strings.Contains(seg, "{") || strings.Contains(seg, "{{") {
+		return nil, false
+	}
+	re := textPlaceholder.FindStringSubmatchIndex(seg)
+	if re == nil {
+		return nil, false
+	}
+	out := make([]string, 0, len(cur))
+	for _, n := range cur {
+		var b strings.Builder
+		last := 0
+		ok := true
+		for _, m := range textPlaceholder.FindAllStringSubmatchIndex(seg, -1) {
+			expr := strings.TrimSpace(seg[m[2]:m[3]])
+			b.WriteString(seg[last:m[0]])
+			val := ""
+			switch {
+			case strings.HasPrefix(expr, "$"):
+				root := n.j
+				if root == nil {
+					root = d.jsonRoot() // 顶层直接求值（Eval）时没有节点值，退回文档根
+				}
+				for _, v := range walkJSON(root, expr) {
+					val = fmt.Sprint(v)
+					break
+				}
+			case strings.HasPrefix(expr, "@"):
+				if vals := d.evalOnPlain([]node{n}, expr); len(vals) > 0 {
+					val = vals[0]
+				}
+			default:
+				val = "{" + expr + "}"
+			}
+			if val == "" {
+				ok = false
+				break
+			}
+			b.WriteString(val)
+			last = m[1]
+		}
+		if !ok {
+			continue
+		}
+		b.WriteString(seg[last:])
+		out = append(out, b.String())
+	}
+	return trimEmpty(out), true
+}
+
+var textPlaceholder = regexp.MustCompile(`\{([^{}]{1,200})\}`)
+
 // evalSeg 求一段：选择器链 + 取值后缀。
 func (d *Doc) evalSeg(cur []node, seg string) []string {
 	if seg == "" {
 		return nil
+	}
+	// 文本里夹占位的规则（章节地址最常见）先于选择器处理
+	if vals, ok := d.evalTextTemplate(cur, seg); ok {
+		return vals
 	}
 	// 纯取值后缀：@text，或 Legado 里裸写的 text / href（目录规则常见）
 	if getter, ok := asGetter(seg); ok {

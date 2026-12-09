@@ -40,9 +40,49 @@ func ResolveURL(base, ref string) string {
 // 不支持过滤表达式 [?(@.x)]，遇到属 needs_js 范畴，导入阶段会被筛掉。
 
 type jsonStep struct {
-	kind string // key / index / all
+	kind string // key / index / all / deep
 	key  string
 	idx  int
+}
+
+// deepCollect 收「递归下降」的结果：$..content 表示当前节点下任意层级里 content 的值。
+// 米读小说这类源拿它取正文（响应是 [{"content":"第一段"},{"content":"第二段"}]），
+// 以前不支持，整条正文规则就静默返回空。
+func deepCollect(v any, key string, out *[]any, depth int) {
+	if depth > 32 {
+		return
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		if key == "*" {
+			// $..* 太少见了，按「叶子值」收集，够用就行
+			for _, mv := range t {
+				switch mv.(type) {
+				case map[string]any, []any:
+					deepCollect(mv, key, out, depth+1)
+				default:
+					*out = append(*out, mv)
+				}
+			}
+			return
+		}
+		if got, ok := t[key]; ok {
+			*out = append(*out, got)
+		}
+		for k, mv := range t {
+			if k == key {
+				continue // 这一层的已经收了，别再往下重复
+			}
+			switch mv.(type) {
+			case map[string]any, []any:
+				deepCollect(mv, key, out, depth+1)
+			}
+		}
+	case []any:
+		for _, mv := range t {
+			deepCollect(mv, key, out, depth+1)
+		}
+	}
 }
 
 func walkJSON(root any, path string) []any {
@@ -95,6 +135,10 @@ func applyJSONStep(v any, st jsonStep) []any {
 			return out
 		}
 		return nil
+	case "deep":
+		var out []any
+		deepCollect(v, st.key, &out, 0)
+		return out
 	}
 	return nil
 }
@@ -109,8 +153,16 @@ func splitJSONPath(path string) []jsonStep {
 		case '.':
 			i++
 			if i < len(p) && p[i] == '.' {
-				// 递归下降不支持，跳过
+				// 递归下降 $..content：在这一层往下任意深度找同名 key
 				i++
+				start := i
+				for i < len(p) && p[i] != '.' && p[i] != '[' {
+					i++
+				}
+				key := strings.TrimSpace(p[start:i])
+				if key != "" {
+					steps = append(steps, jsonStep{kind: "deep", key: key})
+				}
 				continue
 			}
 			start := i

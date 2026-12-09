@@ -326,6 +326,17 @@ func (s *Server) loadCachedTOC(ctx context.Context, bsID int64) (tocResponse, bo
 	if err != nil || len(rows) == 0 {
 		return tocResponse{}, false
 	}
+	// 老解析器对「章节地址里夹 {$.字段} 占位」的规则给不出地址，缓存下来就是整本空 URL，
+	// 正文永远读不出来。超过一半章节没地址就别信这份缓存，让调用方重新抓一次覆盖它。
+	empty := 0
+	for _, c := range rows {
+		if strings.TrimSpace(c.URL) == "" {
+			empty++
+		}
+	}
+	if empty*2 > len(rows) {
+		return tocResponse{}, false
+	}
 	out := make([]tocChapter, 0, len(rows))
 	for _, c := range rows {
 		out = append(out, tocChapter{Idx: c.Idx, Title: c.Title, Volume: c.Volume})

@@ -78,6 +78,21 @@ func TestEvalJSArrayAsMultiValue(t *testing.T) {
 	}
 }
 
+// 选择器后面接 @js:（不是前缀）是真实书源里的常见写法，米读小说就用它拼 bookUrl。
+// 以前只认前缀，整条规则被当成选择器跑，静默返回空 —— 书能搜到但读不了。
+func TestEvalJSSuffixAfterSelector(t *testing.T) {
+	body := []byte(`{"data":[{"book_id":"7e08abbcadb56bf0408e8935b76cb66e","title":"红楼"}]}`)
+	d := NewDocWithJS(body, "https://demo.test/search", &JSRunner{Ctx: context.Background(), Client: NewEngine().Client})
+
+	got := firstOf(d.Eval(`$.data[0].book_id@js:"https://book.demo.test/book/chapter_list/100/" + result + ".txt"`))
+	if want := "https://book.demo.test/book/chapter_list/100/7e08abbcadb56bf0408e8935b76cb66e.txt"; got != want {
+		t.Fatalf("bookUrl 拼接不对：想得到 %q，实际 %q", want, got)
+	}
+	if got := firstOf(d.Eval(`$.data[0].title@js:"《" + result + "》"`)); got != "《红楼》" {
+		t.Fatalf("书名加工不对：%q", got)
+	}
+}
+
 // 端到端：Engine.Search 抓到页面后，字段规则里的 <js> 必须真的被执行。
 func TestEngineSearchWithJSRule(t *testing.T) {
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
