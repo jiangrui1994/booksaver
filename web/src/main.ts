@@ -22,6 +22,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'search', component: () => import('./pages/SearchPage.vue') },
+    { path: '/book/:key', name: 'book', component: () => import('./pages/BookPage.vue') },
     { path: '/shelf', name: 'shelf', component: () => import('./pages/ShelfPage.vue') },
     { path: '/read', name: 'reader', component: () => import('./pages/ReaderPage.vue') },
     { path: '/sources', name: 'sources', component: () => import('./pages/SourcesPage.vue') },
@@ -39,5 +40,15 @@ router.beforeEach((to) => {
   if (to.name === 'login' && getToken()) return { name: 'search' }
   return true
 })
+
+// 只在打包后的站点注册 Service Worker：开发时它会把 vite 的热更新请求也缓存住，
+// 改代码看不到效果，很难查。
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      /* 注册失败不影响使用，只是没有离线壳 */
+    })
+  })
+}
 
 createApp(App).use(createPinia()).use(router).mount('#app')

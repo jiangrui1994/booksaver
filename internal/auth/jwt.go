@@ -13,17 +13,38 @@ type Claims struct {
 	UserID   int64  `json:"uid"`
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	// access / refresh，空值按 access 处理（兼容升级前的旧令牌）
+	TokenTyp string `json:"typ,omitempty"`
 	jwt.RegisteredClaims
 }
 
 const AccessTTL = 15 * time.Minute
 
+// RefreshTTL 是刷新令牌的寿命：15 分钟的 access 太短，用户读半小时书就被踢出去，
+// 加个长令牌让前端静默续期，比把 access 拉长到一天更安全。
+const RefreshTTL = 7 * 24 * time.Hour
+
+// refreshMarker 写进 claims 的 typ 字段，防止拿 refresh 当 access 用（或反之）。
+const (
+	typAccess  = "access"
+	typRefresh = "refresh"
+)
+
 func IssueAccessToken(secret string, uid int64, username, role string) (string, time.Time, error) {
-	expires := time.Now().Add(AccessTTL)
+	return issue(secret, uid, username, role, typAccess, AccessTTL)
+}
+
+func IssueRefreshToken(secret string, uid int64, username, role string) (string, time.Time, error) {
+	return issue(secret, uid, username, role, typRefresh, RefreshTTL)
+}
+
+func issue(secret string, uid int64, username, role, typ string, ttl time.Duration) (string, time.Time, error) {
+	expires := time.Now().Add(ttl)
 	claims := Claims{
 		UserID:   uid,
 		Username: username,
 		Role:     role,
+		TokenTyp: typ,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   username,
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -40,6 +61,30 @@ func IssueAccessToken(secret string, uid int64, username, role string) (string, 
 }
 
 func ParseAccessToken(secret, raw string) (*Claims, error) {
+	claims, err := parse(secret, raw)
+	if err != nil {
+		return nil, err
+	}
+	// 老令牌没有 typ 字段，按 access 处理，别让已登录的人被升级踢掉
+	if claims.TokenTyp != "" && claims.TokenTyp != typAccess {
+		return nil, ErrInvalidToken
+	}
+	return claims, nil
+}
+
+// ParseRefreshToken 只认 refresh：拿 access 来续期等于绕过续期设计。
+func ParseRefreshToken(secret, raw string) (*Claims, error) {
+	claims, err := parse(secret, raw)
+	if err != nil {
+		return nil, err
+	}
+	if claims.TokenTyp != typRefresh {
+		return nil, ErrInvalidToken
+	}
+	return claims, nil
+}
+
+func parse(secret, raw string) (*Claims, error) {
 	claims := &Claims{}
 	tok, err := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {

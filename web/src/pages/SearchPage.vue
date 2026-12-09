@@ -6,6 +6,9 @@ import BookCard from '../components/BookCard.vue'
 import DownloadDialog from '../components/DownloadDialog.vue'
 import TransferDialog from '../components/TransferDialog.vue'
 import { toastError } from '../lib/toast'
+import { saveAlts } from '../lib/bookAlts'
+import { cacheBooks } from '../lib/bookStore'
+import { canTransfer } from '../utils/shareLink'
 import {
   searchStream,
   createExportFromSource,
@@ -174,6 +177,11 @@ function openBook(book: SearchBook) {
   })
 }
 
+// 详情页读的是本地缓存的整本书（搜索响应里已经有了），所以带上 key 就够
+function openDetail(book: SearchBook) {
+  router.push({ name: 'book', params: { key: book.key } })
+}
+
 /* 搜索页直接下单导出：后台抓章节，抓完立刻把文件推给浏览器——
    用户点「下载」期待的是「文件出现在下载目录」，不是「去任务中心再点一次」。 */
 const dlBusy = ref('')
@@ -298,6 +306,12 @@ async function run(keyword?: string) {
           }
           if (data.books?.length) {
             books.value = mergeBooks(books.value, data.books, kw)
+            // 详情页要按 key 取整本书：来源列表、简介、网盘链接都在这里写一份
+            cacheBooks(data.books)
+            // 顺手记下每本书的候选源：阅读器某章抓不到时换源要用它
+            for (const b of data.books) {
+              if (b.sources?.length) saveAlts(b.title, b.sources)
+            }
           }
         }
         if (name === 'source') {
@@ -527,11 +541,20 @@ onUnmounted(() => {
           </AppButton>
           <AppButton
             size="sm"
-            :disabled="!b.shareUrl"
-            :title="b.shareUrl ? '转存这条网盘分享' : '这本书来自书源，没有网盘分享可转存'"
-            @click="b.shareUrl && (transferFor = b)"
+            :disabled="!canTransfer(b.shareUrl || '')"
+            :title="
+              !b.shareUrl
+                ? '这本书来自书源，没有网盘分享可转存'
+                : canTransfer(b.shareUrl)
+                  ? '转存这条网盘分享'
+                  : '这条是频道附件（t.me 帖子），只能去原帖下载，无法转存'
+            "
+            @click="canTransfer(b.shareUrl || '') && (transferFor = b)"
           >
             转存网盘
+          </AppButton>
+          <AppButton size="sm" title="看来源列表、网盘链接和简介" @click="openDetail(b)">
+            详情
           </AppButton>
         </template>
       </BookCard>

@@ -1,9 +1,14 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -35,9 +40,42 @@ type Config struct {
 	// 默认 false：书源是用户导入的，别人可以往里塞 http://127.0.0.1:8080/admin 这类地址，
 	// 服务端去抓就等于把内网暴露给任何能导入源的人。只有自托管抓自己局域网书源时才该打开。
 	AllowPrivateSources bool
+	// DailyExportLimit / DailyTransferLimit 是每账号每天能发起的导出、转存次数上限。
+	// 0 表示不限（单机自用场景没必要设）；开给别人用（多用户/邀请注册）时
+	// 三五个号一起导 10 万章的书，机器和源站都扛不住。
+	DailyExportLimit   int
+	DailyTransferLimit int
 }
 
-const devSecret = "dev-insecure-secret-change-me-32bytes!"
+const devSecret = "dev-insecure-secret-change-me-32bytes!" // 恰好 36 字节，过长度校验
+
+// loadOrCreateSecret 读写 <数据库目录>/.secret：有就沿用，没有就生成一个 32 字节的。
+// 一条密钥要同时喂给 JWT 和网盘 Cookie 加密，丢了等于所有绑定作废。
+func loadOrCreateSecret(dbPath string) (string, string, error) {
+	dir := filepath.Dir(dbPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", err
+	}
+	path := filepath.Join(dir, ".secret")
+	if b, err := os.ReadFile(path); err == nil {
+		if s := strings.TrimSpace(string(b)); len(s) >= 32 {
+			return s, path, nil
+		}
+		// 文件存在但太短（人手工写过），重新生成会废掉旧 Cookie，这里直接报错更安全
+		return "", path, fmt.Errorf("%s 里的密钥不足 32 字节，请补足或删掉让程序重新生成", path)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", path, err
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", path, err
+	}
+	s := hex.EncodeToString(buf)
+	if err := os.WriteFile(path, []byte(s+"\n"), 0o600); err != nil {
+		return "", path, err
+	}
+	return s, path, nil
+}
 
 func Load() (*Config, error) {
 	c := &Config{
@@ -54,10 +92,20 @@ func Load() (*Config, error) {
 		TGProxy:             os.Getenv("BOOKSAVER_TG_PROXY"),
 		TGInterval:          envDuration("BOOKSAVER_TG_SYNC_INTERVAL", 0),
 		AllowPrivateSources: envBool("BOOKSAVER_ALLOW_PRIVATE_SOURCES", false),
+		DailyExportLimit:    envInt("BOOKSAVER_DAILY_EXPORT_LIMIT", 0),
+		DailyTransferLimit:  envInt("BOOKSAVER_DAILY_TRANSFER_LIMIT", 0),
 	}
 	if c.Secret == "" {
-		c.Secret = devSecret
-		slog.Warn("BOOKSAVER_SECRET 未设置，正在使用开发密钥；请勿用于生产环境")
+		// 没设环境变量时，把密钥落在数据库同目录的 .secret 里，而不是每次随机生成：
+		// 随机生成意味着进程一重启，所有网盘 Cookie 都解不开、所有 token 全失效。
+		// 直接双击二进制跑的用户最容易踩这个坑。
+		if s, path, err := loadOrCreateSecret(c.DBPath); err == nil {
+			c.Secret = s
+			slog.Info("BOOKSAVER_SECRET 未设置，已复用数据目录下的密钥文件", "path", path)
+		} else {
+			c.Secret = devSecret
+			slog.Warn("BOOKSAVER_SECRET 未设置且密钥文件不可写，正在使用开发密钥；请勿用于生产环境", "err", err)
+		}
 	}
 	if len(c.Secret) < 32 {
 		return nil, fmt.Errorf("BOOKSAVER_SECRET 至少需要 32 字节，当前 %d", len(c.Secret))
@@ -82,6 +130,20 @@ func envBool(k string, def bool) bool {
 		return def
 	}
 	return b
+}
+
+// envInt 读整数配置（次数上限用）。写错按 0 处理（0 = 不限），不阻塞启动。
+func envInt(k string, def int) int {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		slog.Warn("整数配置看不懂，已按默认处理", "key", k, "value", v)
+		return def
+	}
+	return n
 }
 
 // envDuration 读时长配置，写成 30m / 6h / 1h30m 都行。

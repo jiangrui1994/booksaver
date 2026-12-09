@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/booksaver/booksaver/internal/sharelink"
 	"github.com/booksaver/booksaver/internal/source/legado"
 	"github.com/booksaver/booksaver/internal/store"
 )
@@ -225,9 +226,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			// 否则用户点「转存」会撞上「暂不支持百度」。
 			better := hit.ShareURL == ""
 			if !better {
-				curQuark := strings.Contains(hit.ShareURL, "quark.cn")
-				newQuark := strings.Contains(sl.URL, "quark.cn")
-				if newQuark && !curQuark {
+				// 现在能转存的有夸克/百度/115，同一本书多条链接时优先留能转的那条：
+				// 留一条阿里云盘链接，用户点「转存」只会撞上「暂不支持」。
+				curRank := driveRank(hit.ShareURL)
+				newRank := driveRank(sl.URL)
+				if newRank > curRank {
 					better = true
 				}
 			}
@@ -415,4 +418,19 @@ var nameReplacer = strings.NewReplacer(
 func normalizeName(s string) string {
 	s = strings.TrimSpace(strings.ToLower(s))
 	return nameReplacer.Replace(s)
+}
+
+// driveRank 给分享链接排「能不能转存」的优先级：能转的排前面，转不了的垫底。
+// 同一本书在频道里常同时有「百度 | 夸克 | 阿里」，选错一条，用户点「转存」就撞墙。
+func driveRank(raw string) int {
+	switch sharelink.DriveOf(raw) {
+	case "quark":
+		return 3
+	case "baidu":
+		return 2
+	case "115":
+		return 1
+	default:
+		return -1
+	}
 }

@@ -11,13 +11,17 @@ import {
   type ChapterResponse,
   type TocResponse
 } from '../api/client'
+import { toastError, toastSuccess } from '../lib/toast'
+import { loadAlts, sameChapter, type AltSource } from '../lib/bookAlts'
 
 const route = useRoute()
 const router = useRouter()
 
-const sourceId = Number(route.query.source || 0)
-const bookUrl = String(route.query.url || '')
+const sourceId = ref(Number(route.query.source || 0))
+const bookUrl = ref(String(route.query.url || ''))
 const bsHint = Number(route.query.bsid || 0)
+// 换源后直接接着读这一章：路由上的 idx 优先于书架进度
+const startIdx = Number(route.query.idx || 0)
 const titleHint = String(route.query.title || '')
 
 const toc = ref<TocResponse | null>(null)
@@ -26,6 +30,9 @@ const loadingToc = ref(true)
 const loadingChapter = ref(false)
 const errMsg = ref('')
 const chapterErr = ref('')
+// 换源：当前这本书在别的书源里也有，这一章抓不到时顺着候选表换一个源读
+const switching = ref(false)
+const altTried = ref(0)
 // 服务端在某章抓不到后自动后跳时给的提示，比如「第 1 章正文为空，已跳到第 3 章」
 const skipNotice = ref('')
 // 目录是从历史记录兜底来的（源站地址失效），跟章节提示分开显示
@@ -102,12 +109,12 @@ function scheduleProgress() {
   }, 700)
 }
 
-async function loadToc() {
+async function loadToc(forceIdx = 0) {
   loadingToc.value = true
   errMsg.value = ''
   try {
-    const data = await fetchToc(sourceId, {
-      url: bookUrl || undefined,
+    const data = await fetchToc(sourceId.value, {
+      url: bookUrl.value || undefined,
       bsid: bsHint || undefined,
       title: titleHint || undefined
     })
@@ -119,12 +126,17 @@ async function loadToc() {
       ? '这本书的源地址已经打不开了（站点改版或换了域名），当前显示的是上次抓好的目录，已缓存的章节仍然能读。'
       : ''
     let start = 1
-    // 已经在书架里的书：接着上次那章读
-    try {
-      const p = await getProgress(data.bookId)
-      if (p && typeof p.chapterIdx === 'number' && p.chapterIdx > 0) start = p.chapterIdx
-    } catch {
-      /* 没进度就从第一章开始，不用当错误 */
+    // 换源跳进来的：直接落到同一章，别再从第一章重读
+    if (forceIdx > 0) {
+      start = forceIdx
+    } else {
+      // 已经在书架里的书：接着上次那章读
+      try {
+        const p = await getProgress(data.bookId)
+        if (p && typeof p.chapterIdx === 'number' && p.chapterIdx > 0) start = p.chapterIdx
+      } catch {
+        /* 没进度就从第一章开始，不用当错误 */
+      }
     }
     await openChapter(start > 0 ? start : 1)
   } catch (e: any) {
@@ -146,7 +158,7 @@ async function openChapter(idx: number) {
   chapterErr.value = ''
   activeIdx.value = idx
   try {
-    const data = await fetchChapter(sourceId, toc.value.bookSourceId, idx)
+    const data = await fetchChapter(sourceId.value, toc.value.bookSourceId, idx)
     chapter.value = data
     activeIdx.value = data.idx
     skipNotice.value = data.notice || ''
@@ -165,6 +177,47 @@ async function openChapter(idx: number) {
 function go(idx: number) {
   if (idx < 1) return
   void openChapter(idx)
+}
+
+// 这一章抓不到 / 正文空白时，从候选源里找一本能读的。
+// 找的是「同一章」：先按章节名精确对，对不上按章节序号对——换源不是为了从头读，
+// 而是接着往下看，所以别的源里没有这一章就继续试下一个源。
+async function switchSource() {
+  if (!toc.value || switching.value) return
+  const title = (toc.value.title || titleHint || '').trim()
+  const want = chapter.value?.title || currentTitle.value
+  const alts: AltSource[] = loadAlts(title).filter((a) => a.sourceId !== sourceId.value && a.bookUrl)
+  if (!alts.length) {
+    toastError('没有可换的书源：先回找书页搜一下这本书，别的源会被自动记住')
+    return
+  }
+  switching.value = true
+  altTried.value = 0
+  try {
+    for (const alt of alts) {
+      altTried.value++
+      try {
+        const t = await fetchToc(alt.sourceId, { url: alt.bookUrl })
+        const hit = (t.chapters || []).find((c) => sameChapter(c.title, want))
+        if (!hit) continue
+        // 原地换源：同路由 push 不会重新挂载组件，直接改状态更稳
+        sourceId.value = alt.sourceId
+        bookUrl.value = alt.bookUrl || ''
+        toc.value = t
+        shelfBookId.value = t.bookId
+        staleNote.value = ''
+        skipNotice.value = ''
+        await openChapter(hit.idx)
+        toastSuccess(`已换到「${alt.sourceName || '其它源'}」，接着读这一章`)
+        return
+      } catch {
+        /* 这个源打不开就试下一个，不打断用户 */
+      }
+    }
+    toastError('其它源里也没有这一章，换个时间再试')
+  } finally {
+    switching.value = false
+  }
 }
 
 async function onShelf() {
@@ -203,12 +256,12 @@ function onKey(ev: KeyboardEvent) {
 }
 
 onMounted(() => {
-  if (!sourceId || (!bookUrl && !bsHint)) {
+  if (!sourceId.value || (!bookUrl.value && !bsHint)) {
     errMsg.value = '缺少书籍参数，请从搜索结果重新进入'
     loadingToc.value = false
     return
   }
-  void loadToc()
+  void loadToc(startIdx)
   window.addEventListener('keydown', onKey)
   window.addEventListener('beforeunload', onUnload)
 })
@@ -340,14 +393,24 @@ function back() {
 
             <div v-if="chapterErr" class="state inline">
               <p>{{ chapterErr }}</p>
-              <button class="cta sm" type="button" @click="openChapter(activeIdx)">重试这一章</button>
+              <div class="state-acts">
+                <button class="cta sm" type="button" @click="openChapter(activeIdx)">重试这一章</button>
+                <button class="cta ghost sm" type="button" :disabled="switching" @click="switchSource">
+                  {{ switching ? `正在试其它源…（${altTried}）` : '换个源读这一章' }}
+                </button>
+              </div>
             </div>
             <div v-else-if="loadingChapter && !paragraphs.length" class="skeleton">
               <div v-for="i in 6" :key="i" class="sk-line" />
             </div>
             <div v-else class="content" :class="{ dim: loadingChapter }">
               <p v-for="(p, i) in paragraphs" :key="i">{{ p }}</p>
-              <p v-if="!paragraphs.length" class="empty">这一章正文是空的，可能源站改版了。</p>
+              <div v-if="!paragraphs.length" class="empty">
+                <p>这一章正文是空的，可能源站改版了。</p>
+                <button class="cta ghost sm" type="button" :disabled="switching" @click="switchSource">
+                  {{ switching ? `正在试其它源…（${altTried}）` : '换个源读这一章' }}
+                </button>
+              </div>
             </div>
 
             <footer class="ch-foot">
@@ -630,6 +693,14 @@ function back() {
 
 .empty {
   color: var(--paper-ink-2);
+  text-indent: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+
+.empty .cta {
   text-indent: 0;
 }
 

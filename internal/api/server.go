@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -68,6 +69,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("POST /api/v1/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
+	mux.Handle("POST /api/v1/auth/logout", s.requireAuth(http.HandlerFunc(s.handleLogout)))
 	mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	mux.HandleFunc("GET /api/v1/auth/register/mode", s.handleRegisterMode)
 	mux.Handle("POST /api/v1/invites", s.requireAdmin(s.handleInviteCreate))
@@ -152,8 +155,9 @@ type credentials struct {
 }
 
 type authResult struct {
-	Token     string `json:"token"`
-	ExpiresAt int64  `json:"expiresAt"`
+	Token        string `json:"token"`
+	RefreshToken string `json:"refreshToken"`
+	ExpiresAt    int64  `json:"expiresAt"`
 	User      struct {
 		ID       int64  `json:"id"`
 		Username string `json:"username"`
@@ -224,13 +228,52 @@ func (s *Server) issue(w http.ResponseWriter, r *http.Request, uid int64, userna
 		writeErr(w, r, http.StatusInternalServerError, "TOKEN_FAILED", "签发令牌失败")
 		return
 	}
+	refresh, _, err := auth.IssueRefreshToken(s.cfg.Secret, uid, username, role)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, "TOKEN_FAILED", "签发令牌失败")
+		return
+	}
 	var out authResult
 	out.Token = token
+	out.RefreshToken = refresh
 	out.ExpiresAt = exp.Unix()
 	out.User.ID = uid
 	out.User.Username = username
 	out.User.Role = role
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleRefresh 用 refresh 换新的 access：前端 401 时静默续期，用户读着书不会被弹回登录页。
+func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RefreshToken string `json:"refreshToken"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")
+		return
+	}
+	claims, err := auth.ParseRefreshToken(s.cfg.Secret, strings.TrimSpace(in.RefreshToken))
+	if err != nil {
+		writeErr(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "登录已过期，请重新登录")
+		return
+	}
+	// 用户可能已被停用或删号，续期时必须复查，不能只信令牌
+	u, err := s.st.UserByID(r.Context(), claims.UserID)
+	if err != nil || u.Status != "active" {
+		writeErr(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "账号不可用，请重新登录")
+		return
+	}
+	s.issue(w, r, u.ID, u.Username, u.Role)
+}
+
+// handleLogout 只做客户端清理的确认：服务端不存会话表，
+// access token 15 分钟自己过期，撤销靠用户改密码/停用账号这些粗粒度手段。
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	claims := ClaimsFrom(r.Context())
+	if claims != nil {
+		slog.Info("用户已登出", "user", claims.UserID)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +351,16 @@ func (s *Server) spaHandler() http.Handler {
 		}
 		if _, err := fs.Stat(s.webFS, p); err != nil {
 			r.URL.Path = "/"
+		} else {
+			switch {
+			case strings.HasSuffix(p, ".webmanifest"):
+				// Go 内置 mime 表里没有 webmanifest，不显式给会变成 octet-stream，
+				// 浏览器就不认这个 PWA 了
+				w.Header().Set("Content-Type", "application/manifest+json")
+			case p == "sw.js":
+				// Service Worker 自己不能被长缓存，否则更新永远发不出去
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 		}
 		fileServer.ServeHTTP(w, r)
 	})

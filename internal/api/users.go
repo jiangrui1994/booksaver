@@ -24,9 +24,17 @@ func (s *Server) handleUserList(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{
 			"id": u.ID, "username": u.Username, "role": u.Role, "status": u.Status,
 			"createdAt": u.CreatedAt.Unix(),
+			// 今日用量：配额打开后，管理员得能看到谁已经把额度用完了
+			"usage": s.dailyUsage(r.Context(), u.ID),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": out,
+		"limits": map[string]int{
+			"dailyExport":   s.cfg.DailyExportLimit,
+			"dailyTransfer": s.cfg.DailyTransferLimit,
+		},
+	})
 }
 
 func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {

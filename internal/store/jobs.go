@@ -158,3 +158,14 @@ func (s *Store) FailStaleJobs(ctx context.Context) (int64, error) {
 	}
 	return res.RowsAffected()
 }
+
+// CountJobsSince 统计某用户某类任务在 since（unix 秒）之后建了多少条。
+// 配额只数用户主动发起的任务，所以用 created_at 而不是 finished_at：
+// 失败的任务也消耗了抓取次数，不能让他靠「失败重试」绕过上限。
+func (s *Store) CountJobsSince(ctx context.Context, userID int64, jobType string, since int64) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM jobs WHERE user_id = ? AND type = ? AND created_at >= ?`,
+		userID, jobType, since).Scan(&n)
+	return n, err
+}

@@ -8,6 +8,7 @@ import {
   register,
   registerMode,
   setToken,
+  setRefreshToken,
   setUser,
   ApiError,
   type RegisterMode
@@ -61,6 +62,7 @@ async function submit() {
           ? await setup(username.value, password.value)
           : await login(username.value, password.value)
     setToken(resp.token)
+    setRefreshToken(resp.refreshToken || '')
     setUser(resp.user)
     router.push({ name: 'search' })
   } catch (e) {

@@ -27,6 +27,22 @@ const notice = ref('')
 
 const bindType = ref('quark')
 const bindCookie = ref('')
+
+// 绑定表单的文案跟着网盘类型走：贴错了 cookie 会得到一个很莫名的「Cookie 失效」
+const bindName = computed(() => ({ quark: '夸克网盘', baidu: '百度网盘', '115': '115 网盘', mock: '模拟盘' }[bindType.value] ?? '网盘'))
+const bindHost = computed(() => ({ quark: 'pan.quark.cn', baidu: 'pan.baidu.com', '115': '115.com', mock: '本地' }[bindType.value] ?? ''))
+const cookieHint = computed(() => {
+  switch (bindType.value) {
+    case 'baidu':
+      return '从 pan.baidu.com 的请求头里复制，至少要有 BDUSS 和 STOKEN'
+    case '115':
+      return '从 115.com 的请求头里复制，至少要有 UID、CID、SEID、KID'
+    case 'mock':
+      return '随便填个字符串就行'
+    default:
+      return '从浏览器 F12 → Network → 任意请求的 Cookie 头里整段复制'
+  }
+})
 const binding = ref(false)
 const bindError = ref('')
 const bindNotice = ref('')
@@ -383,6 +399,8 @@ onBeforeUnmount(stopPolling)
             <span class="lbl">类型</span>
             <select v-model="bindType">
               <option value="quark">夸克网盘</option>
+              <option value="baidu">百度网盘</option>
+              <option value="115">115 网盘</option>
               <option v-if="mock" value="mock">模拟盘（本地）</option>
             </select>
           </label>
@@ -392,26 +410,28 @@ onBeforeUnmount(stopPolling)
           <textarea
             v-model="bindCookie"
             rows="4"
-            placeholder="从浏览器 F12 → Network → 任意请求的 Cookie 头里整段复制"
+            :placeholder="cookieHint"
           />
         </label>
         <details class="how">
-          <summary>怎么拿到夸克 Cookie</summary>
+          <summary>怎么拿到 {{ bindName }} Cookie</summary>
           <ol>
-            <li>电脑浏览器打开 <code>pan.quark.cn</code> 并登录</li>
+            <li>电脑浏览器打开 <code>{{ bindHost }}</code> 并登录</li>
             <li>F12 打开开发者工具 → Network，随便点一个请求</li>
             <li>右侧 Request Headers 里找 <code>Cookie</code>，整行复制</li>
-            <li>粘到上面，点「验证并绑定」——会先真连一次夸克，通了才保存</li>
+            <li>粘到上面，点「验证并绑定」——会先真连一次，通了才保存</li>
           </ol>
+          <p class="hint" v-if="bindType === 'baidu'">百度至少要带 <code>BDUSS</code> 和 <code>STOKEN</code>。</p>
+          <p class="hint" v-if="bindType === '115'">115 至少要带 <code>UID</code>、<code>CID</code>、<code>SEID</code>、<code>KID</code>。</p>
         </details>
         <AppButton :disabled="binding" @click="bind">
-          {{ binding ? '验证中…（连夸克大概要几秒）' : '验证并绑定' }}
+          {{ binding ? `验证中…（连${bindName}大概要几秒）` : '验证并绑定' }}
         </AppButton>
 
         <div ref="bindMsgEl">
           <p v-if="bindError" class="error">{{ bindError }}</p>
           <p v-if="bindNotice" class="notice">{{ bindNotice }}</p>
-          <p v-if="binding" class="hint">正在用这条 Cookie 真连一次夸克，验证通过才写入本地库。</p>
+          <p v-if="binding" class="hint">正在用这条 Cookie 真连一次，验证通过才写入本地库。</p>
         </div>
       </div>
     </section>

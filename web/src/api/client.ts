@@ -8,10 +8,12 @@ export interface User {
 }
 export interface LoginResp {
   token: string
+  refreshToken?: string
   user: User
 }
 
 const TOKEN_KEY = 'booksaver.token'
+const REFRESH_KEY = 'booksaver.refresh'
 const USER_KEY = 'booksaver.user'
 
 export function getToken(): string {
@@ -21,6 +23,52 @@ export function getToken(): string {
 export function setToken(t: string) {
   if (t) localStorage.setItem(TOKEN_KEY, t)
   else localStorage.removeItem(TOKEN_KEY)
+}
+
+export function getRefreshToken(): string {
+  return localStorage.getItem(REFRESH_KEY) ?? ''
+}
+
+export function setRefreshToken(t: string) {
+  if (t) localStorage.setItem(REFRESH_KEY, t)
+  else localStorage.removeItem(REFRESH_KEY)
+}
+
+export function clearAuth() {
+  setToken('')
+  setRefreshToken('')
+  setUser(null)
+}
+
+// 401 时静默续期。并发请求同时 401 会一起打 refresh，
+// 用同一个 Promise 收口，避免把一次过期放大成 N 次刷新。
+let refreshing: Promise<boolean> | null = null
+
+async function tryRefresh(): Promise<boolean> {
+  const rt = getRefreshToken()
+  if (!rt) return false
+  if (refreshing) return refreshing
+  refreshing = (async () => {
+    try {
+      const res = await fetch('/api/v1/auth/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: rt })
+      })
+      if (!res.ok) return false
+      const data = (await res.json()) as LoginResp
+      if (!data?.token) return false
+      setToken(data.token)
+      if (data.refreshToken) setRefreshToken(data.refreshToken)
+      return true
+    } catch {
+      return false
+    } finally {
+      // 让下一轮过期还能再试一次
+      setTimeout(() => (refreshing = null), 0)
+    }
+  })()
+  return refreshing
 }
 
 export function getUser(): User | null {
@@ -38,7 +86,7 @@ export function setUser(u: User | null) {
   else localStorage.removeItem(USER_KEY)
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('Content-Type', 'application/json')
   const token = getToken()
@@ -71,10 +119,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const code = body?.error?.code || body?.code
     const isAuth = path.startsWith('/api/v1/auth/') || path.startsWith('/api/v1/setup')
 
-    // 令牌过期单独处理：清掉本地状态，让外层跳回登录页
+    // 令牌过期：先拿 refresh 静默续一次，续上了就重放这次请求；
+    // 续不上（或被停用）才清状态、踢回登录页。
     if (res.status === 401 && !isAuth) {
-      setToken('')
-      setUser(null)
+      if (!retried && (await tryRefresh())) {
+        return request<T>(path, init, true)
+      }
+      clearAuth()
       toastError('登录已过期，请重新登录')
       window.dispatchEvent(new CustomEvent('booksaver:unauthorized'))
       throw new ApiError('登录已过期，请重新登录', 401, code)
@@ -106,6 +157,17 @@ export function login(username: string, password: string) {
 
 export function me() {
   return request<User>('/api/v1/me')
+}
+
+// 登出：服务端只记一条日志（没有会话表），真正的清理在本地
+export async function logout(): Promise<void> {
+  try {
+    await request<void>('/api/v1/auth/logout', { method: 'POST' })
+  } catch {
+    /* 令牌已经过期也算登出成功，本地照样清 */
+  } finally {
+    clearAuth()
+  }
 }
 
 export function setup(username: string, password: string) {
@@ -161,10 +223,14 @@ export interface UserItem {
   role: 'admin' | 'user'
   status: 'active' | 'disabled'
   createdAt: number
+  // 今日用量（导出/转存条数），配额打开时管理员靠它看谁用满了
+  usage?: { exports: number; transfers: number }
 }
 
 export function listUsers() {
-  return request<{ items: UserItem[] }>('/api/v1/users')
+  return request<{ items: UserItem[]; limits?: { dailyExport: number; dailyTransfer: number } }>(
+    '/api/v1/users'
+  )
 }
 
 export function updateUser(id: number, patch: { role?: string; status?: string }) {

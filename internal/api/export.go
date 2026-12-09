@@ -59,6 +59,9 @@ var exportSlots = make(chan struct{}, exportJobsMax)
 // handleExportCreate 建任务并立刻返回，抓取在后台跑。
 func (s *Server) handleExportCreate(w http.ResponseWriter, r *http.Request) {
 	claims := ClaimsFrom(r.Context())
+	if !s.checkQuota(w, r, claims.UserID, store.JobTypeExport, s.cfg.DailyExportLimit, "导出") {
+		return
+	}
 	var req exportReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体不合法")

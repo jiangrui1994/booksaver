@@ -65,7 +65,7 @@ func (s *Server) handleDriveBind(w http.ResponseWriter, r *http.Request) {
 		in.Type = "quark"
 	}
 	if in.Cookie == "" && !s.cfg.DriveMock {
-		writeErr(w, r, http.StatusBadRequest, "NO_COOKIE", "请粘贴夸克网页版的 Cookie")
+		writeErr(w, r, http.StatusBadRequest, "NO_COOKIE", "请粘贴 "+drive.CookieHint(in.Type))
 		return
 	}
 
@@ -301,6 +301,9 @@ func (s *Server) handleTransferPreview(w http.ResponseWriter, r *http.Request) {
 // handleTransferCreate 建转存任务：立刻返回 jobId，真跑在后台。
 func (s *Server) handleTransferCreate(w http.ResponseWriter, r *http.Request) {
 	claims := ClaimsFrom(r.Context())
+	if !s.checkQuota(w, r, claims.UserID, store.JobTypeTransfer, s.cfg.DailyTransferLimit, "转存") {
+		return
+	}
 	var in TransferPayload
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")

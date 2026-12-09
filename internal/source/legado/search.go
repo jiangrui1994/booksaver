@@ -342,7 +342,7 @@ func (e *Engine) Toc(ctx context.Context, src *Source, tocURL string) ([]Chapter
 		cur = next
 	}
 
-	return out, nil
+	return reorderIfDescending(out), nil
 }
 
 // isHTTPURL 挡住 javascript: / mailto: / "#" 这类伪下一页链接，避免无意义重试。

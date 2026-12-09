@@ -89,9 +89,9 @@ func parseShareText(text string) ([]store.ShareLink, []shareSkip) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		link := sharelink.QuarkURLRe.FindString(line)
+		link := sharelink.URLRe.FindString(line)
 		if link == "" {
-			skips = append(skips, shareSkip{Line: i + 1, Reason: "这行里没有夸克分享链接", Raw: sharelink.Trim(line)})
+			skips = append(skips, shareSkip{Line: i + 1, Reason: "这行里没有能识别的网盘链接（夸克 / 百度 / 115）", Raw: sharelink.Trim(line)})
 			continue
 		}
 		rest := strings.TrimSpace(strings.Replace(line, link, " ", 1))
@@ -126,7 +126,7 @@ func makeShareLink(title, author, rawURL, passcode, sizeText, note string) (stor
 	case strings.Contains(host, "baidu.com"):
 		drive = "baidu"
 	case strings.Contains(host, "aliyundrive.com"), strings.Contains(host, "alipan.com"):
-		drive = "aliyun"
+		return store.ShareLink{}, "阿里云盘还接不了转存，先别导入这条（能搜到但点不动更糟）"
 	case strings.Contains(host, "115.com"):
 		drive = "115"
 	default:

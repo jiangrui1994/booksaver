@@ -1,0 +1,19 @@
+{
+  "name": "书仓 · BookSaver",
+  "short_name": "书仓",
+  "description": "多源聚合找书、内置阅读器、网盘转存",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fbf8f2",
+  "theme_color": "#23211d",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

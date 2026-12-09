@@ -79,6 +79,15 @@ type Post struct {
 	// 根本没有 URL，只按 Text 抽会一条都抽不到 —— 这就是「同步显示成功、
 	// last_found 却是 0、库里一条没进」的原因。
 	URLs []PostLink
+	// Files 是帖子带的附件（频道直接上传的 TXT/EPUB/PDF）。
+	// 这类帖没有网盘链接，文件名本身就是书名，以前会被当成「空帖」丢掉。
+	Files []PostFile
+}
+
+// PostFile 是帖子里的一个附件。
+type PostFile struct {
+	Name string
+	Size string
 }
 
 // PostLink 是按钮上的一个网盘链接。
@@ -184,6 +193,8 @@ var (
 	selTime      = cascadia.MustCompile(`time`)
 	selAnchor    = cascadia.MustCompile(`a`)
 	selTimeBlock = cascadia.MustCompile(`.tgme_widget_message_date`)
+	selFileTitle = cascadia.MustCompile(`.tgme_widget_message_document_title`)
+	selFileSize  = cascadia.MustCompile(`.tgme_widget_message_document_extra`)
 )
 
 // ParsePage 拆预览页的 HTML。只认结构，不认样式：t.me 改版最多把选择器换掉，
@@ -235,8 +246,22 @@ func ParsePage(channel string, r io.Reader) (*Page, error) {
 				post.Date, _ = time.Parse(time.RFC3339, dt)
 			}
 		}
-		// 服务号消息直接跳过；纯图片帖只要按钮上有网盘链接就不能丢
-		if post.ID == 0 || (post.Text == "" && len(post.URLs) == 0) {
+		// 附件：文件名往往就是书名（「诡秘之主 全集.epub」），
+		// 纯附件帖以前因为「没链接、没正文」被整条丢掉。
+		names := cascadia.QueryAll(m, selFileTitle)
+		sizes := cascadia.QueryAll(m, selFileSize)
+		for i, n := range names {
+			file := PostFile{Name: strings.TrimSpace(textOf(n))}
+			if i < len(sizes) {
+				file.Size = strings.TrimSpace(textOf(sizes[i]))
+			}
+			if file.Name != "" {
+				post.Files = append(post.Files, file)
+			}
+		}
+		// 服务号消息直接跳过；纯图片帖只要按钮上有网盘链接就不能丢，
+		// 只有附件的帖子也要留（文件名就是资源名）
+		if post.ID == 0 || (post.Text == "" && len(post.URLs) == 0 && len(post.Files) == 0) {
 			continue
 		}
 		p.Posts = append(p.Posts, post)
@@ -332,7 +357,20 @@ func Collect(ctx context.Context, c *http.Client, channel string, opt Options) (
 				if code == "" {
 					code = passHint
 				}
-				addLink(&res, seen, l.URL, code, titleHint, note)
+				txt := titleHint
+				// 附件名比正文猜的书名准得多：「诡秘之主 全集.epub」> 「今日更新」
+				if txt == "" && len(post.Files) > 0 {
+					txt = fileTitle(post.Files[0].Name)
+				}
+				addLink(&res, seen, l.URL, code, txt, note)
+			}
+			// 3) 纯附件帖：没有网盘链接，但资源就在频道里
+			if len(post.URLs) == 0 && len(post.Files) > 0 {
+				pageURL := fmt.Sprintf("%s/%s/%d", strings.TrimRight(opt.Base, "/"), res.Channel, post.ID)
+				if opt.Base == "" {
+					pageURL = fmt.Sprintf("%s/%s/%d", DefaultBase, res.Channel, post.ID)
+				}
+				addAttachment(&res, seen, pageURL, fileTitle(post.Files[0].Name), post.Files[0])
 			}
 		}
 		if minID == 0 {
@@ -382,6 +420,43 @@ func addLink(res *Result, seen map[string]bool, rawURL, passcode, title, note st
 		DriveType: drive,
 		Note:      note,
 	})
+}
+
+// addAttachment 把「频道直传的附件」记成一条资源。
+//
+// 它没有网盘链接（转存不了），但书名确实存在——只让它在搜索里出现、
+// 点进去跳回原帖，比整条丢掉有用。
+func addAttachment(res *Result, seen map[string]bool, pageURL, title string, f PostFile) {
+	if title == "" || pageURL == "" || seen[pageURL] {
+		return
+	}
+	seen[pageURL] = true
+	note := "频道附件"
+	if f.Size != "" {
+		note += "：" + f.Size
+	}
+	res.Links = append(res.Links, Link{
+		Title:     title,
+		URL:       pageURL,
+		DriveType: "tgfile",
+		Note:      note,
+	})
+}
+
+// fileTitle 把附件名洗成书名：「《诡秘之主》全集 精校.epub」→「诡秘之主 全集 精校」。
+// 不走 sharelink.CleanTitle：那个函数会剥掉「全集/精校」这类后缀，
+// 而附件名里这些词恰恰是有用的版本信息。
+func fileTitle(name string) string {
+	s := strings.TrimSpace(name)
+	if i := strings.LastIndex(s, "."); i > 0 {
+		switch strings.ToLower(s[i+1:]) {
+		case "epub", "txt", "pdf", "mobi", "azw3", "doc", "docx", "zip", "rar", "7z":
+			s = s[:i]
+		}
+	}
+	s = strings.NewReplacer("《", "", "》", "", "【", "", "】", "", "(", "", ")", "", "（", "", "）", "", "[", "", "]", "").Replace(s)
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.TrimSpace(s)
 }
 
 // 频道帖里这些词单独成行时只是「下载入口」的标签，不是书名。

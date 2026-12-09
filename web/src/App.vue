@@ -4,7 +4,7 @@ import { KeepAlive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import HealthBar from './components/HealthBar.vue'
 import AppToast from './components/AppToast.vue'
-import { getToken, getUser, setToken, setUser } from './api/client'
+import { clearAuth, getToken, getUser, logout as apiLogout } from './api/client'
 
 const router = useRouter()
 const route = useRoute()
@@ -18,16 +18,16 @@ const loggedIn = computed(() => {
   return !!getToken()
 })
 
-function logout() {
-  setToken('')
-  setUser(null)
+async function logout() {
+  // 服务端只是确认一下（没有会话表），本地三个 key 必须清干净，
+  // 否则下次进来会带着过期令牌被判 401
+  await apiLogout()
   router.push({ name: 'login' })
 }
 
 // 令牌过期时由 api/client 发出事件，这里统一踢回登录页
 function onUnauthorized() {
-  setToken('')
-  setUser(null)
+  clearAuth()
   if (route.name !== 'login') router.push({ name: 'login' })
 }
 

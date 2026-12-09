@@ -92,12 +92,26 @@ const busyId = ref(0)
 const meId = computed(() => getUser()?.id || 0)
 const resetFor = ref(0)
 const resetPwd = ref('')
+// 配额上限（0 = 不限），从用户接口一并带回来，不另开接口
+const quotaLimits = ref<{ dailyExport: number; dailyTransfer: number }>({ dailyExport: 0, dailyTransfer: 0 })
+
+function quotaNote(u: UserItem): string {
+  const lim = quotaLimits.value
+  if (!lim.dailyExport && !lim.dailyTransfer) return ''
+  const ex = u.usage?.exports ?? 0
+  const tr = u.usage?.transfers ?? 0
+  const parts: string[] = []
+  if (lim.dailyExport) parts.push(`导出 ${ex}/${lim.dailyExport}`)
+  if (lim.dailyTransfer) parts.push(`转存 ${tr}/${lim.dailyTransfer}`)
+  return `上限 ${parts.join('、')}`
+}
 
 async function loadUsers() {
   userLoading.value = true
   try {
     const r = await listUsers()
     users.value = r.items || []
+    if (r.limits) quotaLimits.value = r.limits
   } catch (e: any) {
     error.value = e?.message || '读取账号失败'
   } finally {
@@ -264,6 +278,10 @@ onMounted(() => {
                 <option value="user">普通用户</option>
               </select>
               <span>创建于 {{ fmtTime(u.createdAt) }}</span>
+              <span v-if="u.usage" class="num usage">
+                今日 {{ u.usage.exports }} 导出 / {{ u.usage.transfers }} 转存
+                <template v-if="quotaNote(u)"> · {{ quotaNote(u) }}</template>
+              </span>
             </p>
 
             <div v-if="resetFor === u.id" class="reset">

@@ -125,10 +125,35 @@ func New(driveType, cookie string, opts Options) (Provider, error) {
 			return newMock("quark"), nil
 		}
 		return newQuark(cookie), nil
+	case "baidu":
+		if opts.Mock {
+			return newMock("baidu"), nil
+		}
+		return newBaidu(cookie), nil
+	case "115":
+		if opts.Mock {
+			return newMock("115"), nil
+		}
+		return new115(cookie), nil
 	case "mock":
 		return newMock("mock"), nil
 	default:
-		return nil, errf(CodeNotSupported, "暂不支持 %s，目前只有夸克", driveType)
+		return nil, errf(CodeNotSupported, "暂不支持 %s，目前有夸克、百度、115", driveType)
+	}
+}
+
+// CookieHint 说清每种网盘该复制哪些 cookie：只说「粘贴 Cookie」，
+// 用户贴一条只有 kps= 的值过来，体检会失败得很莫名其妙。
+func CookieHint(driveType string) string {
+	switch strings.ToLower(strings.TrimSpace(driveType)) {
+	case "baidu":
+		return "百度网盘网页版的 Cookie（至少要有 BDUSS 和 STOKEN）"
+	case "115":
+		return "115 网页版的 Cookie（至少要有 UID、CID、SEID、KID）"
+	case "mock":
+		return "任意字符串（模拟盘不看 Cookie）"
+	default:
+		return "夸克网页版的 Cookie"
 	}
 }
 
