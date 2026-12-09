@@ -99,8 +99,9 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: '0'
         run: |
+          # 包内统一叫 booksaver(.exe)：下载的人不用再猜文件名
           go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_name }}" \
-            -o "dist/${{ matrix.name }}${{ matrix.ext }}" ./cmd/booksaver
+            -o "dist/booksaver${{ matrix.ext }}" ./cmd/booksaver
           # 包里不能只有一个裸二进制：新手不知道从哪下手
           cp .env.example dist/.env.example
           # 用英文文件名：zip 里的中文名在 Windows 资源管理器里容易变乱码，内容还是中文
