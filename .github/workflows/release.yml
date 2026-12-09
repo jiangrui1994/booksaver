@@ -101,6 +101,10 @@ jobs:
         run: |
           go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_name }}" \
             -o "dist/${{ matrix.name }}${{ matrix.ext }}" ./cmd/booksaver
+          # 包里不能只有一个裸二进制：新手不知道从哪下手
+          cp .env.example dist/.env.example
+          # 用英文文件名：zip 里的中文名在 Windows 资源管理器里容易变乱码，内容还是中文
+          cp "docs/快速开始.txt" "dist/QUICKSTART.txt"
           mkdir -p out
           cd dist
           if [ "${{ matrix.goos }}" = "windows" ]; then
@@ -126,7 +130,20 @@ jobs:
           path: artifacts
           pattern: booksaver-*
           merge-multiple: true
+      - name: 生成 SHA256 校验和
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
           generate_release_notes: true
+          body: |
+            下载哪个：
+            - Windows：`booksaver-windows-amd64.zip`，解压双击 exe
+            - Linux（含 NAS）：`booksaver-linux-amd64.tar.gz`，ARM 设备用 `linux-arm64`
+            - macOS：Apple 芯片用 `darwin-arm64`，Intel 用 `darwin-amd64`
+            - Docker：`docker run -d -p 8080:8080 -v booksaver-data:/data ghcr.io/${{ github.repository }}:${{ github.ref_name }}`
+
+            每个包里都带了 `QUICKSTART.txt`（中文说明），先看它。校验和见 `SHA256SUMS.txt`。

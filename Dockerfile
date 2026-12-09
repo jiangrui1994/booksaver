@@ -20,11 +20,15 @@ COPY --from=web /src/internal/web/dist ./internal/web/dist
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/booksaver ./cmd/booksaver
+# 运行层是非 root（uid/gid 65532），镜像里必须有一个属于它的 /data。
+# 否则 VOLUME 声明出来的匿名卷归 root 所有，首次启动就写不进数据库（unable to open database file）。
+RUN mkdir -p /out/data && chown -R 65532:65532 /out/data
 
 # ---------- 3. 运行镜像 ----------
 FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /
 COPY --from=api /out/booksaver /booksaver
+COPY --from=api --chown=65532:65532 /out/data /data
 ENV BOOKSAVER_ADDR=:8080 \
     BOOKSAVER_DB=/data/booksaver.db \
     BOOKSAVER_WEB_DIR=

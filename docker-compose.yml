@@ -1,28 +1,42 @@
+# 书仓 · BookSaver
+#
+# 最省事的用法：把这份文件放到任意目录，执行 docker compose up -d，
+# 然后打开 http://<这台机器的IP或localhost>:8080 初始化管理员即可。
+#
+# 第一次运行建议先 `cp .env.example .env` 并填上管理员账号密码；
+# BOOKSAVER_SECRET 可以留空，程序会在数据目录自动生成并持久化。
+
 services:
   booksaver:
-    build:
-      context: .
-      args:
-        VERSION: dev
-    image: booksaver:dev
+    # 用官方镜像；想从源码自己构建就把 image 换成注释里的 build 写法
+    image: ghcr.io/jiyueji/booksaver:${BOOKSAVER_TAG:-latest}
+    # build:
+    #   context: .
+    #   args:
+    #     VERSION: dev
     container_name: booksaver
     restart: unless-stopped
     ports:
-      - '8080:8080'
+      - '${BOOKSAVER_PORT:-8080}:8080'
     environment:
       BOOKSAVER_ADDR: ':8080'
       BOOKSAVER_DB: '/data/booksaver.db'
-      # 必填：至少 32 字节随机串，可用 openssl rand -base64 48 生成
-      BOOKSAVER_SECRET: '${BOOKSAVER_SECRET:?请先在 .env 中设置 BOOKSAVER_SECRET}'
-      BOOKSAVER_ALLOW_REGISTER: 'false'
-      BOOKSAVER_LOG_LEVEL: 'info'
-      # 首次启动时用来创建管理员；创建成功后可以删掉
+      # 留空即可：程序会生成 /data/.secret 并复用，重启不会让登录态失效
+      BOOKSAVER_SECRET: '${BOOKSAVER_SECRET:-}'
+      BOOKSAVER_ALLOW_REGISTER: '${BOOKSAVER_ALLOW_REGISTER:-false}'
+      BOOKSAVER_LOG_LEVEL: '${BOOKSAVER_LOG_LEVEL:-info}'
+      # 可选：首次启动自动建管理员。不填就去网页上初始化
       BOOKSAVER_ADMIN_USER: '${BOOKSAVER_ADMIN_USER:-admin}'
       BOOKSAVER_ADMIN_PASSWORD: '${BOOKSAVER_ADMIN_PASSWORD:-}'
-      TZ: 'Asia/Shanghai'
+      TZ: '${TZ:-Asia/Shanghai}'
     volumes:
-      # 数据库、封面缓存、日志
-      - ./data:/data
-      # 本地书库：改成你自己的书目录。以前这里硬编码了开发机的 D:/xiaohongshu/books/library，
-      # Linux / macOS 上会挂出一个空目录甚至启动报错，默认用仓库旁边的 ./library。
-      - ./library:/data/books
+      # 数据卷里放数据库、密钥、封面缓存。用 named volume 是因为它会继承镜像内 /data
+      # 的属主（非 root 的 65532）；直接 bind ./data 在 Linux 上会被 Docker 建成 root:root，
+      # 容器里的非 root 用户写不进去。
+      - booksaver-data:/data
+      # 想直接看到数据库文件，就把上面一行换成下面这行，并且先执行：
+      #   mkdir -p data && sudo chown -R 65532:65532 data
+      # - ./data:/data
+
+volumes:
+  booksaver-data:
