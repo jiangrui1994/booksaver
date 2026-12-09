@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import SourceBadge from './SourceBadge.vue'
 import { imgUrl, type SearchBook } from '../api/client'
-import { driveLabel, transferablePlatforms } from '../utils/shareLink'
+import { driveLabel, transferablePlatforms, unsupportedPlatforms } from '../utils/shareLink'
 
 const props = defineProps<{ book: SearchBook }>()
 
@@ -11,6 +11,8 @@ const coverBroken = ref(false)
 
 /** 支持哪些网盘转存：来源下面单独一行标出来，省得点进弹窗才发现没那个盘 */
 const drives = computed(() => transferablePlatforms(props.book.offers, props.book.shareUrl))
+/** 有链接、但还没接驱动的盘（阿里云盘）：也给个灰标签，说明这条链接我们看见了，只是还存不了 */
+const others = computed(() => unsupportedPlatforms(props.book.offers, props.book.shareUrl))
 </script>
 
 <template>
@@ -44,9 +46,15 @@ const drives = computed(() => transferablePlatforms(props.book.offers, props.boo
         />
       </div>
 
-      <p v-if="drives.length" class="drives">
-        <span class="drives-t">可转存</span>
+      <p v-if="drives.length || others.length" class="drives">
+        <span class="drives-t">{{ drives.length ? '可转存' : '有链接' }}</span>
         <span v-for="d in drives" :key="d" class="drive-t">{{ driveLabel(d) }}</span>
+        <span
+          v-for="p in others"
+          :key="p"
+          class="drive-t off"
+          :title="`${driveLabel(p)}：能识别到这条分享链接，但还没接它的驱动，暂时转存不了`"
+        >{{ driveLabel(p) }}·暂不支持</span>
       </p>
     </div>
 
@@ -161,6 +169,14 @@ const drives = computed(() => transferablePlatforms(props.book.offers, props.boo
   color: var(--ink-2);
   background: var(--surface-2);
   line-height: 1.6;
+}
+
+/* 有链接但还没接驱动的盘：虚线灰标签，别跟能转存的混在一起看 */
+.drive-t.off {
+  border-style: dashed;
+  color: var(--ink-3);
+  background: transparent;
+  cursor: help;
 }
 
 .actions {

@@ -34,6 +34,23 @@ export function driveLabel(type: string): string {
 /** 能一键转存的网盘（阿里云盘只认链接、没有驱动，不算） */
 export const TRANSFERABLE = ['quark', 'baidu', '115']
 
+/** 全站认识、但还没接驱动的网盘。卡片上给个灰标签说明「看到链接了，只是还存不了」 */
+export const KNOWN = ['quark', 'baidu', '115', 'aliyun']
+
+/** 有链接、但还没接驱动、暂时转存不了的平台（目前就是阿里云盘） */
+export function unsupportedPlatforms(
+  offers?: { driveType: string }[],
+  shareUrl?: string
+): string[] {
+  const set = new Set<string>()
+  for (const o of offers || []) {
+    if (KNOWN.includes(o.driveType) && !TRANSFERABLE.includes(o.driveType)) set.add(o.driveType)
+  }
+  const p = platformOf(shareUrl || '')
+  if (KNOWN.includes(p) && !TRANSFERABLE.includes(p)) set.add(p)
+  return KNOWN.filter((x) => set.has(x))
+}
+
 /** 这本书到底能存到哪几个网盘：卡片标签和转存弹窗的账号下拉都按这个口径 */
 export function transferablePlatforms(
   offers?: { driveType: string }[],

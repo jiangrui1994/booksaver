@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import DirPicker from '../components/DirPicker.vue'
 import { cleanPath } from '../utils/drivePath'
-import { driveLabel } from '../utils/shareLink'
+import { driveLabel, platformOf, TRANSFERABLE } from '../utils/shareLink'
 import { toastError, toastSuccess } from '../lib/toast'
 import {
   bindDrive,
@@ -145,10 +145,32 @@ async function unbind(d: DriveAccount) {
   }
 }
 
+/** 手输链接也得先看清楚：认不出平台的、还没接驱动的（阿里云盘）、链接和账号不同平台的，
+ * 都在这里挡住并说人话，别把注定失败的请求丢给后端换一个 400。 */
+function shareProblem(): string {
+  const url = shareUrl.value.trim()
+  if (!url) return '粘贴一条分享链接'
+  const p = platformOf(url)
+  if (!p) return '这个链接认不出是哪个网盘，支持夸克 / 百度 / 115 的分享链接'
+  if (!TRANSFERABLE.includes(p)) {
+    return `${driveLabel(p)}还没接转存，这条链接暂时存不了；换成夸克 / 百度 / 115 的链接`
+  }
+  const d = current.value
+  if (d && d.type !== p) {
+    return `这是${driveLabel(p)}的分享，要选一个${driveLabel(p)}账号才能存（当前用着${driveLabel(d.type)}）`
+  }
+  return ''
+}
+
 async function doPreview() {
   const d = current.value
-  if (!d || !shareUrl.value.trim()) {
+  const problem = shareProblem()
+  if (!d) {
     error.value = '先绑定账号并粘贴分享链接'
+    return
+  }
+  if (problem) {
+    error.value = problem
     return
   }
   previewing.value = true
@@ -192,8 +214,9 @@ async function transfer() {
     error.value = '先绑定一个网盘账号'
     return
   }
-  if (!shareUrl.value.trim()) {
-    error.value = '粘贴一条网盘分享链接（夸克 / 百度 / 115）'
+  const problem = shareProblem()
+  if (problem) {
+    error.value = problem
     return
   }
   if (d.status === 'expired') {
