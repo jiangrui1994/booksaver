@@ -263,6 +263,8 @@ export interface SearchBook {
   passcode?: string
   /** 这条分享从哪来：tg（电报频道抓来）/ manual（手工贴的）。找书页二级 tab 靠它分流 */
   shareOrigin?: string
+  /** 同一本书在其它网盘的分享（每个平台一条）：转存弹窗里换账号时按平台换链接 */
+  offers?: { driveType: string; url: string; passcode?: string }[]
 }
 
 export interface SearchEvent {

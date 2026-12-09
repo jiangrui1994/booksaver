@@ -59,6 +59,12 @@ var (
 
 // call 发一个请求。errno 非 0 时按白名单决定是「当成功」还是「报错」。
 func (b *baidu) call(ctx context.Context, method, path string, form url.Values, out any, allow ...int) ([]byte, error) {
+	return b.do(ctx, method, path, form, out, "", allow...)
+}
+
+// do 是 call 的本体，多一个 extraCookie：提取码验过之后要靠 BDCLND 这个 cookie
+// 才能打开分享页，它不该被并进账号 Cookie 里长期保存。
+func (b *baidu) do(ctx context.Context, method, path string, form url.Values, out any, extraCookie string, allow ...int) ([]byte, error) {
 	u := b.baseURL() + path
 	var body io.Reader
 	if form != nil {
@@ -68,7 +74,8 @@ func (b *baidu) call(ctx context.Context, method, path string, form url.Values, 
 	if err != nil {
 		return nil, errf(CodeUnknown, "构造请求失败：%v", err)
 	}
-	req.Header.Set("Cookie", b.cookie)
+	cookie := mergeCookie(b.cookie, extraCookie)
+	req.Header.Set("Cookie", cookie)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Referer", "https://pan.baidu.com/disk/main")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
@@ -122,7 +129,7 @@ func mapBaiduErr(errno int, msg string) error {
 		return errf(CodeShareInvalid, "分享已失效或链接不对：%s", msg)
 	case 111:
 		return errf(CodePasscodeNeeded, "需要提取码，或者提取码不对")
-	case -9:
+	case -9, -7:
 		return errf(CodeDirNotFound, "网盘里没有这个目录")
 	case 112, -33:
 		return errf(CodeQuotaExceeded, "网盘空间不足：%s", msg)
@@ -279,22 +286,101 @@ func decodeJSONArrayAt(s, marker string) (json.RawMessage, bool) {
 	return raw, true
 }
 
+// verifyPwd 用提取码换 BDCLND。百度网页版不认 URL 上的 ?pwd=，
+// 只认校验接口发下来、再带在 Cookie 里的这个令牌——以前直接在链接后拼 pwd，
+// 页面永远停在「请输入提取码」，表现成「提取码填对了也说不对」。
+func (b *baidu) verifyPwd(ctx context.Context, surl, pwd string) (string, error) {
+	q := url.Values{}
+	q.Set("surl", surl)
+	q.Set("t", strconv.FormatInt(time.Now().UnixMilli(), 10))
+	q.Set("channel", "chunlei")
+	q.Set("web", "1")
+	q.Set("app_id", "250528")
+	q.Set("clienttype", "0")
+	form := url.Values{}
+	form.Set("pwd", pwd)
+	form.Set("vcode", "")
+	form.Set("vcode_str", "")
+
+	var out struct {
+		Errno  int    `json:"errno"`
+		Randsk string `json:"randsk"`
+	}
+	if _, err := b.call(ctx, http.MethodPost, "/share/verify?"+q.Encode(), form, &out, 0); err != nil {
+		// 190 / -9 是百度对「提取码不对」的两种回法，翻译成用户能看懂的那句
+		if e, ok := err.(*Error); ok && (e.Code == CodeUnknown || e.Code == CodePasscodeNeeded) {
+			return "", errf(CodePasscodeNeeded, "提取码不对，或者这条分享换了新提取码")
+		}
+		return "", err
+	}
+	if out.Randsk == "" {
+		return "", errf(CodePasscodeNeeded, "提取码没通过校验，确认一下是不是填错了")
+	}
+	return out.Randsk, nil
+}
+
+// mergeCookie 把 extra（形如 "BDCLND=xxx"）并进账号 Cookie，同名项以 extra 为准。
+// 账号 Cookie 里常常还留着上一次的 BDCLND，直接拼在后面时百度读到的是第一个（旧的），
+// 页面就还是「请输入提取码」——提取码明明是对的。
+func mergeCookie(base, extra string) string {
+	extra = strings.TrimSpace(extra)
+	if extra == "" {
+		return base
+	}
+	name := extra
+	if i := strings.Index(extra, "="); i > 0 {
+		name = extra[:i+1]
+	}
+	kept := make([]string, 0, 8)
+	for _, p := range strings.Split(base, ";") {
+		p = strings.TrimSpace(p)
+		if p == "" || strings.HasPrefix(p, name) {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	kept = append(kept, extra)
+	return strings.Join(kept, "; ")
+}
+
+// baiduVerifySurl 把分享码换成校验接口要的 surl。
+// 新版分享码是「1 + 22 位」，百度自己的 302 也会把它改写成 ?surl=（去掉开头那个 1），
+// 校验接口认的是去掉 1 的形态；带 1 去校验只会拿回 errno=105（看着像「分享失效」）。
+func baiduVerifySurl(code string) string {
+	if len(code) == 23 && strings.HasPrefix(code, "1") {
+		return code[1:]
+	}
+	return code
+}
+
 func (b *baidu) Share(ctx context.Context, shareURL, passcode string) (Share, error) {
 	surl, err := baiduSurl(shareURL)
 	if err != nil {
 		return Share{}, err
 	}
-	path := "/s/" + url.PathEscape(surl)
+	extra := ""
+	verifyRandsk := ""
 	if p := strings.TrimSpace(passcode); p != "" {
-		path += "?pwd=" + url.QueryEscape(p)
+		randsk, err := b.verifyPwd(ctx, baiduVerifySurl(surl), p)
+		if err != nil {
+			return Share{}, err
+		}
+		verifyRandsk = randsk
+		// randsk 从接口里出来就已经是转义过的（%2B / %2F），再 escape 一次就变双重编码，
+		// 百度认不出来，表现成「提取码明明对了，打开还是提取码页」。
+		extra = "BDCLND=" + randsk
 	}
-	raw, err := b.call(ctx, http.MethodGet, path, nil, nil)
+	raw, err := b.do(ctx, http.MethodGet, "/s/"+url.PathEscape(surl), nil, nil, extra)
 	if err != nil {
 		return Share{}, err
 	}
 	shareID, uk, randsk, items, title, err := parseBaiduSharePage(string(raw))
 	if err != nil {
 		return Share{}, err
+	}
+	// 进了内页之后页面里通常不再带 randsk，转存要的 sekey 就是校验那一步拿到的值。
+	if randsk == "" {
+		randsk = verifyRandsk
 	}
 	out := Share{PwdID: shareID, Stoken: randsk, Title: title, Total: len(items)}
 	for _, it := range items {
@@ -340,10 +426,9 @@ func (b *baidu) Save(ctx context.Context, shareURL, passcode, toDir string, fids
 		return 0, errf(CodeUnknown, "没有可保存的条目")
 	}
 
-	dir := strings.TrimSpace(toDir)
-	if dir == "" {
-		dir = "/"
-	}
+	// 百度 transfer 接口的 path 只认「/a/b」这种带前导斜杠的形态：
+	// 传「BookSaver/读懂红楼」会回 errno=2「转存路径不存在」，即使目录刚建好。
+	dir := "/" + strings.Trim(strings.TrimSpace(toDir), "/")
 	if dir != "/" {
 		if err := b.ensureDir(ctx, dir); err != nil {
 			return 0, err
@@ -359,7 +444,14 @@ func (b *baidu) Save(ctx context.Context, shareURL, passcode, toDir string, fids
 	q.Set("from", uk)
 	q.Set("bdstoken", token)
 	if sh.Stoken != "" {
-		q.Set("sekey", url.QueryEscape(sh.Stoken))
+		// sekey 是校验提取码拿到的 randsk。分享页/Cookie 里的那份是「已编码」形态（%2B 等），
+		// 但 transfer 接口要的是解码后的原文，再由 url.Values.Encode() 编一次。
+		// 直接塞编码形态会被编成 %252B，百度按原文比对就报 errno=200025「提取码输入错误」。
+		sekey := sh.Stoken
+		if un, e := url.QueryUnescape(sekey); e == nil {
+			sekey = un
+		}
+		q.Set("sekey", sekey)
 	}
 	q.Set("channel", "chunlei")
 	q.Set("clienttype", "0")
@@ -420,8 +512,10 @@ func (b *baidu) ListDirs(ctx context.Context, path string) ([]DirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := strings.TrimSpace(path)
-	if dir == "" {
+	// 百度要求 dir 带前导斜杠（表单里传「我的资源」会直接吃 errno=-7），
+	// 而接口里的目录路径统一是「无前导斜杠」的形态，这里补上。
+	dir := "/" + strings.Trim(strings.TrimSpace(path), "/")
+	if dir == "/" {
 		dir = "/"
 	}
 	q := url.Values{}

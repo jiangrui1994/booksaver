@@ -581,6 +581,7 @@ onUnmounted(() => {
     :title="transferFor.title"
     :share-url="transferFor.shareUrl"
     :passcode="transferFor.passcode"
+    :offers="transferFor.offers"
     @close="transferFor = null"
   />
 </template>

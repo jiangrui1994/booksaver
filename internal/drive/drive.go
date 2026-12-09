@@ -177,7 +177,7 @@ func PwdID(shareURL string) (string, error) {
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if !strings.HasSuffix(host, "quark.cn") {
-		return "", errf(CodeShareInvalid, "这不是夸克的链接（%s），目前只支持夸克", host)
+		return "", errf(CodeShareInvalid, "这不是夸克的链接（%s），请换成 pan.quark.cn 的分享链接", host)
 	}
 	if i := strings.Index(u, "/s/"); i >= 0 {
 		rest := u[i+3:]

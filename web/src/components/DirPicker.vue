@@ -111,12 +111,20 @@ function useCurrentDir() {
   browseOpen.value = false
 }
 
-// 换账号：正开着浏览就按新账号重列，否则清空旧账号的目录
+// 换账号：那是另一块盘，旧路径在它里面没有意义（夸克的「我的资源」在百度上就不存在），
+// 直接回到根目录重列。以前只重列不清路径，用户选完夸克目录再切百度就吃一个 502。
 watch(
   () => props.driveId,
-  () => {
-    if (browseOpen.value) void loadDirs()
-    else dirs.value = []
+  (next, prev) => {
+    if (next === prev) return
+    dirPath.value = ''
+    if (props.modelValue) setDir('')
+    if (browseOpen.value) {
+      void loadDirs()
+    } else {
+      dirs.value = []
+      dirErr.value = ''
+    }
   }
 )
 </script>

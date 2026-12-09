@@ -28,6 +28,16 @@ func newBaiduFixture(t *testing.T) (*baidu, *httptest.Server) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write([]byte(baiduShareHTML))
 	})
+	// 提取码校验：真实百度只认这一步发的 randsk（再带在 Cookie 里打开分享页），
+	// 以前把 pwd 拼在 URL 上，页面永远停在「请输入提取码」。
+	mux.HandleFunc("/share/verify", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.Form.Get("pwd") != "4k2m" {
+			w.Write([]byte(`{"errno":190,"errmsg":"提取码错误"}`))
+			return
+		}
+		w.Write([]byte(`{"errno":0,"randsk":"RANDSK_FROM_VERIFY"}`))
+	})
 	mux.HandleFunc("/api/gettemplatevariable", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"errno":0,"result":{"bdstoken":"TOKEN123"}}`))
 	})
@@ -35,6 +45,11 @@ func newBaiduFixture(t *testing.T) (*baidu, *httptest.Server) {
 		dir := r.URL.Query().Get("dir")
 		if dir == "/" {
 			w.Write([]byte(`{"errno":0,"list":[{"fs_id":9,"server_filename":"书库","isdir":1,"path":"/书库"}]}`))
+			return
+		}
+		// 中文路径必须带前导斜杠才认（真实百度对「我的资源」不带斜杠会回 errno=-7）
+		if dir == "/我的资源" {
+			w.Write([]byte(`{"errno":0,"list":[{"fs_id":10,"server_filename":"小说","isdir":1,"path":"/我的资源/小说"}]}`))
 			return
 		}
 		w.Write([]byte(`{"errno":0,"list":[]}`))
@@ -133,6 +148,19 @@ func TestBaiduListDirs(t *testing.T) {
 	}
 	if len(dirs) != 1 || dirs[0].Name != "书库" || dirs[0].FID != "/书库" {
 		t.Fatalf("目录不对：%+v", dirs)
+	}
+}
+
+// 接口里的路径统一是「无前导斜杠」，百度却只认带斜杠的 dir。
+// 真机上不带斜杠会回 errno=-7，前端表现成「点选目录就报 502」。
+func TestBaiduListDirsAddsLeadingSlash(t *testing.T) {
+	b, _ := newBaiduFixture(t)
+	dirs, err := b.ListDirs(context.Background(), "我的资源")
+	if err != nil {
+		t.Fatalf("中文目录列不出来：%v", err)
+	}
+	if len(dirs) != 1 || dirs[0].Name != "小说" || dirs[0].FID != "/我的资源/小说" {
+		t.Fatalf("子目录不对：%+v", dirs)
 	}
 }
 

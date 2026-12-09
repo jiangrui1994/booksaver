@@ -18,8 +18,43 @@ import (
 	"time"
 
 	"github.com/booksaver/booksaver/internal/drive"
+	"github.com/booksaver/booksaver/internal/sharelink"
 	"github.com/booksaver/booksaver/internal/store"
 )
+
+// driveCN 是网盘类型给人看的名字。报错里必须出现「夸克 / 百度」这种词，
+// 用户才知道该换账号还是该换链接。
+var driveCN = map[string]string{
+	"quark":  "夸克",
+	"baidu":  "百度",
+	"115":    "115",
+	"aliyun": "阿里云盘",
+	"mock":   "模拟盘",
+}
+
+func driveLabel(t string) string {
+	if s, ok := driveCN[t]; ok {
+		return s
+	}
+	if t == "" {
+		return "这个网盘"
+	}
+	return t
+}
+
+// sharePlatformCheck 校验「这条分享属于哪个网盘」与「选中的账号是哪个网盘」是否一致。
+// 不认识的主机（频道附件 t.me、别人的站外链接）放行，交给驱动自己给结论；
+// 模拟盘不连接真实网盘，也不参与判定。
+func (s *Server) sharePlatformCheck(shareURL, driveType string) (code, msg string) {
+	plat := sharelink.DriveOf(shareURL)
+	if plat == "" || driveType == "mock" || plat == driveType {
+		return "", ""
+	}
+	return "SHARE_PLATFORM_MISMATCH", fmt.Sprintf(
+		"这是%s的分享链接，只能存到%s账号。你现在选的是%s，请换一个%s账号；或者换一条%s的分享链接。",
+		driveLabel(plat), driveLabel(plat), driveLabel(driveType), driveLabel(plat), driveLabel(driveType),
+	)
+}
 
 type driveView struct {
 	ID         int64  `json:"id"`
@@ -263,6 +298,12 @@ func (s *Server) handleTransferPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, "NO_DRIVE", "先绑定一个网盘账号")
 		return
 	}
+	// 链接属于哪个网盘、账号是哪个网盘，两边必须一致：夸克链接拿给百度驱动去存，
+	// 百度只会回一个看不懂的 errno。这里提前拦掉，把「该换账号还是该换链接」说清楚。
+	if code, msg := s.sharePlatformCheck(in.ShareURL, d.Type); code != "" {
+		writeErr(w, r, http.StatusBadRequest, code, msg)
+		return
+	}
 	cookie, err := drive.Open(s.cfg.Secret, d.CookieEnc)
 	if err != nil {
 		writeErr(w, r, http.StatusConflict, "COOKIE_UNREADABLE", err.Error())
@@ -309,10 +350,6 @@ func (s *Server) handleTransferCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")
 		return
 	}
-	if _, err := drive.PwdID(in.ShareURL); err != nil {
-		writeDriveErr(w, r, err)
-		return
-	}
 	d, err := s.st.GetDrive(r.Context(), claims.UserID, in.DriveID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, r, http.StatusBadRequest, "NO_DRIVE", "先绑定一个网盘账号")
@@ -321,6 +358,18 @@ func (s *Server) handleTransferCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "读取网盘账号失败")
 		return
+	}
+	if code, msg := s.sharePlatformCheck(in.ShareURL, d.Type); code != "" {
+		writeErr(w, r, http.StatusBadRequest, code, msg)
+		return
+	}
+	// 夸克链接（或直接粘的 pwd_id）先验一遍格式；百度/115 的链接由各自驱动解析，
+	// 以前这里无条件走夸克的 PwdID，百度链接会被一句「这不是夸克的链接」挡掉。
+	if d.Type == "quark" {
+		if _, err := drive.PwdID(in.ShareURL); err != nil {
+			writeDriveErr(w, r, err)
+			return
+		}
 	}
 	if d.Status == "expired" {
 		writeErr(w, r, http.StatusConflict, "COOKIE_EXPIRED", "这个网盘账号的 Cookie 已失效，请重新绑定")

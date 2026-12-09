@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import DirPicker from './DirPicker.vue'
 import {
@@ -12,8 +12,16 @@ import {
   type TransferJob
 } from '../api/client'
 import { cleanPath } from '../utils/drivePath'
+import { driveLabel, platformOf } from '../utils/shareLink'
 
-const props = defineProps<{ title?: string; defaultDir?: string; shareUrl?: string; passcode?: string }>()
+const props = defineProps<{
+  title?: string
+  defaultDir?: string
+  shareUrl?: string
+  passcode?: string
+  /** 同一本书在其它网盘的分享：换账号时用它自动换链接 */
+  offers?: { driveType: string; url: string; passcode?: string }[]
+}>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const router = useRouter()
 
@@ -37,9 +45,56 @@ const submitting = ref(false)
 const errMsg = ref('')
 let timer: number | undefined
 
-const usable = computed(() => drives.value.filter((d) => d.status !== 'expired'))
-const current = computed(() => drives.value.find((d) => d.id === driveId.value) || drives.value[0] || null)
 const done = computed(() => job.value?.status === 'done')
+
+/** 这本书在其它网盘的分享：换账号时按平台把链接一起换掉。
+ * 以前换到百度账号、链接还是夸克那条，点转存必然失败——用户是对的，链接该自动跟账号走。 */
+const offers = computed(() => props.offers || [])
+const current = computed(() => drives.value.find((d) => d.id === driveId.value) || drives.value[0] || null)
+const platform = computed(() => platformOf(shareUrl.value))
+const platformLabel = computed(() => (platform.value ? driveLabel(platform.value) : ''))
+/** 刚刚因为换账号而换了链接时给一句提示，免得用户以为链接被改错了 */
+const swapped = ref('')
+
+function offerFor(type: string) {
+  return offers.value.find((o) => o.driveType === type && !!o.url)
+}
+
+function syncLinkToDrive() {
+  swapped.value = ''
+  const d = current.value
+  if (!d || platform.value === d.type) return
+  const o = offerFor(d.type)
+  if (!o) return
+  shareUrl.value = o.url
+  passcode.value = o.passcode || ''
+  preview.value = null
+  picked.value = []
+  swapped.value = `已换成${driveLabel(d.type)}的分享链接`
+}
+
+/** 为什么现在不能提交：不管哪种原因都要说人话，并把按钮置灰 */
+const blocked = computed(() => {
+  const d = current.value
+  if (!d) return '还没有绑定任何网盘账号'
+  if (!shareUrl.value.trim()) return '缺少分享链接'
+  if (d.status === 'expired') {
+    return `这个${driveLabel(d.type)}账号的 Cookie 已失效，先去「网盘」页重新绑定。`
+  }
+  // 链接平台和账号平台对不上、这本书又没那个平台的链接：只能说明白，不能硬提交
+  if (platform.value && d.type !== platform.value && !offerFor(d.type)) {
+    return `这本书只有${platformLabel.value}的分享链接，没有${driveLabel(d.type)}的。换一个${platformLabel.value}账号，或者去「分享库」补一条${driveLabel(d.type)}链接。`
+  }
+  return ''
+})
+
+/** 换账号或换链接后要重新挑一个能用、且平台对得上的账号 */
+function pickDrive() {
+  // 优先挑和链接同平台、且没失效的那个：用户打开弹窗最想做的就是「直接转」
+  const same = drives.value.find((d) => d.type === platform.value && d.status !== 'expired')
+  const any = drives.value.find((d) => d.status !== 'expired') || drives.value[0]
+  driveId.value = (same || any || null)?.id ?? null
+}
 
 function stopPolling() {
   if (timer) window.clearInterval(timer)
@@ -51,20 +106,29 @@ async function loadDrives() {
     const r = await listDrives()
     drives.value = r.items || []
     mock.value = !!r.mock
-    if (!driveId.value && drives.value.length) driveId.value = drives.value[0].id
+    pickDrive()
   } catch (e: any) {
     errMsg.value = e?.message || '读取网盘账号失败'
   }
 }
 
+// 链接换了平台（手输 / 从别处粘）→ 重新挑账号，别留着上一轮的夸克账号
+watch(platform, () => {
+  if (!job.value) {
+    driveId.value = null
+    pickDrive()
+  }
+})
+
+// 换账号 → 链接跟着换成那个平台的同名分享（没有就保持原样，由 blocked 说明原因）
+watch(driveId, () => {
+  if (!job.value) syncLinkToDrive()
+})
+
 async function doPreview() {
   const d = current.value
-  if (!d) {
-    errMsg.value = '还没有绑定网盘账号'
-    return
-  }
-  if (!shareUrl.value.trim()) {
-    errMsg.value = '先粘贴一条夸克分享链接'
+  if (blocked.value || !d) {
+    errMsg.value = blocked.value || '还没有绑定网盘账号'
     return
   }
   previewing.value = true
@@ -102,20 +166,12 @@ function toggleAll() {
 
 async function start() {
   const d = current.value
-  if (!d) {
-    errMsg.value = '还没有绑定网盘账号'
-    return
-  }
-  if (!shareUrl.value.trim()) {
-    errMsg.value = '先粘贴一条夸克分享链接'
+  if (blocked.value || !d) {
+    errMsg.value = blocked.value || '还没有绑定网盘账号'
     return
   }
   if (preview.value && picked.value.length === 0) {
     errMsg.value = '至少要勾一个条目'
-    return
-  }
-  if (d.status === 'expired') {
-    errMsg.value = '这个账号的 Cookie 已失效，先去「网盘」页重新绑定'
     return
   }
   submitting.value = true
@@ -185,32 +241,33 @@ onBeforeUnmount(stopPolling)
 
     <div v-if="!drives.length" class="body">
       <p class="tip">
-        还没绑定网盘。转存需要一个夸克账号的 Cookie（只存在服务端、加密落库，接口不会回传）。
+        还没绑定网盘。转存需要一个网盘账号的 Cookie（只存在服务端、加密落库，接口不会回传）。
       </p>
-      <button class="cta" type="button" @click="goDrives">去绑定夸克账号</button>
+      <button class="cta" type="button" @click="goDrives">去绑定网盘账号</button>
     </div>
 
     <div v-else-if="!job" class="body">
       <label class="f">
         <span>账号</span>
-        <select v-model.number="driveId">
+        <select v-if="drives.length" v-model.number="driveId">
           <option v-for="d in drives" :key="d.id" :value="d.id">
-            {{ d.nickname || d.type }}{{ d.status === 'expired' ? '（已失效）' : '' }}
+            {{ d.nickname || driveLabel(d.type) }}（{{ driveLabel(d.type) }}）{{ d.status === 'expired' ? '（已失效）' : '' }}
           </option>
         </select>
       </label>
 
       <label class="f">
-        <span>夸克分享链接</span>
+        <span>{{ platformLabel ? platformLabel + '分享链接' : '分享链接' }}</span>
         <input
           v-model="shareUrl"
           type="url"
           :readonly="locked"
           :class="{ locked }"
-          placeholder="https://pan.quark.cn/s/xxxxxxxx"
+          :placeholder="platformLabel === '百度' ? 'https://pan.baidu.com/s/1xxxxxxxx' : 'https://pan.quark.cn/s/xxxxxxxx'"
         />
       </label>
-      <p v-if="locked" class="tip sm">链接来自这条网盘分享，已自动填入。</p>
+      <p v-if="swapped" class="tip sm ok">{{ swapped }}</p>
+      <p v-else-if="locked" class="tip sm">链接来自这条网盘分享，已自动填入；换账号时会自动换成那个平台的同名链接。</p>
       <p v-else-if="title" class="tip sm">
         没有现成的网盘分享可转；要转别人的分享，去「网盘」页粘贴链接。
       </p>
@@ -225,14 +282,14 @@ onBeforeUnmount(stopPolling)
         <DirPicker v-model="toDir" :drive-id="driveId || 0" />
       </div>
 
-      <p v-if="!usable.length" class="err">当前账号 Cookie 已失效，先去「网盘」页重新绑定。</p>
       <p v-if="mock" class="tip sm">模拟盘模式：不会真的连夸克，文件写到 <code>data/mockdrive/</code>。</p>
+      <p v-if="blocked" class="err">{{ blocked }}</p>
 
       <div class="acts-row">
-        <button class="mini" type="button" :disabled="previewing" @click="doPreview">
+        <button class="mini" type="button" :disabled="previewing || !!blocked" @click="doPreview">
           {{ previewing ? '解析中…' : '先看里面有什么' }}
         </button>
-        <button class="cta" type="button" :disabled="submitting" @click="start">
+        <button class="cta" type="button" :disabled="submitting || !!blocked" @click="start">
           {{ submitting ? '提交中…' : preview ? `转存选中（${picked.length}）` : '开始转存' }}
         </button>
       </div>
@@ -369,8 +426,7 @@ onBeforeUnmount(stopPolling)
   border-color: var(--accent);
 }
 
-.f > input.locked {
-  background: var(--surface);
+.f > input.locked {  background: var(--surface);
   color: var(--ink-3);
   border-style: dashed;
 }
@@ -433,6 +489,10 @@ onBeforeUnmount(stopPolling)
 .tip.sm {
   margin-top: var(--sp-3);
   font-size: var(--fz-caption);
+}
+
+.tip.sm.ok {
+  color: var(--accent);
 }
 
 .err {

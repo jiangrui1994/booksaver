@@ -40,6 +40,17 @@ type bookHit struct {
 	// ShareOrigin 说明这条分享是手工贴的还是电报抓来的（tg / manual），
 	// 找书页「网盘资源」和「电报频道」两个 tab 用它区分。
 	ShareOrigin string `json:"shareOrigin,omitempty"`
+	// Offers 是同一本书在各个网盘的分享链接（每个平台留一条）。
+	// 卡片上只带一条主链接，但用户可能绑的是另一个盘的账号——弹窗里换账号时
+	// 按平台自动换链接，比让他自己去分享库翻要合理。
+	Offers []ShareOffer `json:"offers,omitempty"`
+}
+
+// ShareOffer 是某个网盘上这本书的一条分享链接。
+type ShareOffer struct {
+	DriveType string `json:"driveType"`
+	URL       string `json:"url"`
+	Passcode  string `json:"passcode,omitempty"`
 }
 
 type sourceHit struct {
@@ -220,6 +231,19 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 				order = append(order, key)
 				if title != "" {
 					titleKeys[title] = append(titleKeys[title], key)
+				}
+			}
+			// 同一本书在各平台的链接都记下来，弹窗换账号时按平台取用。
+			if plat := sharelink.DriveOf(sl.URL); plat != "" {
+				has := false
+				for _, o := range hit.Offers {
+					if o.DriveType == plat {
+						has = true
+						break
+					}
+				}
+				if !has {
+					hit.Offers = append(hit.Offers, ShareOffer{DriveType: plat, URL: sl.URL, Passcode: sl.Passcode})
 				}
 			}
 			// 转存实现目前只有夸克：同一本书有多个盘的链接时，优先留夸克那条，

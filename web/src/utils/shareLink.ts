@@ -1,23 +1,41 @@
 // 分享链接「能不能转存」只有三种网盘算数：夸克 / 百度 / 115。
 // 频道直传附件记的是 t.me 帖子地址，能搜到但转存不了，
 // 按钮得按这个判断置灰，否则用户点下去只能收到一个错误弹窗。
-const DRIVES: Record<string, string> = {
-  'pan.quark.cn': '夸克',
-  'pan.baidu.com': '百度',
+const KEYS: Record<string, string> = {
+  'pan.quark.cn': 'quark',
+  'pan.baidu.com': 'baidu',
   '115.com': '115',
   '115cdn.com': '115'
 }
 
-export function driveOf(url: string): string {
+const LABELS: Record<string, string> = {
+  quark: '夸克',
+  baidu: '百度',
+  '115': '115',
+  aliyun: '阿里云盘',
+  mock: '模拟盘'
+}
+
+/** 链接属于哪个网盘，返回账号类型（quark / baidu / 115）；认不出来就是空 */
+export function platformOf(url: string): string {
   if (!url) return ''
   try {
-    const host = new URL(url).hostname.toLowerCase()
-    return DRIVES[host] || ''
+    return KEYS[new URL(url).hostname.toLowerCase()] || ''
   } catch {
     return ''
   }
 }
 
+/** 网盘类型的中文名，报错和提示里统一用它 */
+export function driveLabel(type: string): string {
+  return LABELS[type] || type || '网盘'
+}
+
+export function driveOf(url: string): string {
+  const p = platformOf(url)
+  return p ? driveLabel(p) : ''
+}
+
 export function canTransfer(url: string): boolean {
-  return !!driveOf(url)
+  return !!platformOf(url)
 }

@@ -308,8 +308,18 @@ func (p *pan115) Save(ctx context.Context, shareURL, passcode, toDir string, fid
 	return len(ids), nil
 }
 
-// ensureDir 把「/a/b」这样的路径换成 cid，缺的目录顺手建掉。
+// ensureDir 把「/a/b」这样的路径换成 cid，缺的目录顺手建掉（转存用）。
 func (p *pan115) ensureDir(ctx context.Context, path string) (string, error) {
+	return p.walkDir(ctx, path, true)
+}
+
+// findDir 只查不建：给「选目录」用。浏览一个还没建的目录时，用户只是想知道
+// 它存不存在，不该顺手在他网盘里造一个空文件夹。
+func (p *pan115) findDir(ctx context.Context, path string) (string, error) {
+	return p.walkDir(ctx, path, false)
+}
+
+func (p *pan115) walkDir(ctx context.Context, path string, create bool) (string, error) {
 	path = "/" + strings.Trim(path, "/")
 	p.dirMu.Lock()
 	if cid, ok := p.dirCache[path]; ok {
@@ -354,6 +364,9 @@ func (p *pan115) ensureDir(ctx context.Context, path string) (string, error) {
 			}
 		}
 		if found == "" {
+			if !create {
+				return "", errf(CodeDirNotFound, "115 网盘里没有这个目录：%s", nextPath)
+			}
 			form := url.Values{}
 			form.Set("pid", cur)
 			form.Set("cname", seg)
@@ -383,7 +396,7 @@ func (p *pan115) ListDirs(ctx context.Context, path string) ([]DirEntry, error) 
 	cid := "0"
 	var err error
 	if dir != "" && dir != "/" {
-		cid, err = p.ensureDir(ctx, dir)
+		cid, err = p.findDir(ctx, dir)
 		if err != nil {
 			return nil, err
 		}
