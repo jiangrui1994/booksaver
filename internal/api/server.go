@@ -158,7 +158,7 @@ type authResult struct {
 	Token        string `json:"token"`
 	RefreshToken string `json:"refreshToken"`
 	ExpiresAt    int64  `json:"expiresAt"`
-	User      struct {
+	User         struct {
 		ID       int64  `json:"id"`
 		Username string `json:"username"`
 		Role     string `json:"role"`
@@ -350,6 +350,18 @@ func (s *Server) spaHandler() http.Handler {
 			p = "index.html"
 		}
 		if _, err := fs.Stat(s.webFS, p); err != nil {
+			// API 前缀永远不交给前端：否则前端 request() 拿到一整页 html（200），
+			// JSON.parse 失败，报出来的错误跟真实原因完全不搭。
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				writeErr(w, r, http.StatusNotFound, "NOT_FOUND", "接口不存在")
+				return
+			}
+			// 带扩展名的静态资源（图片/脚本/字体）找不到就真 404。
+			// 回退成 index.html 会让浏览器拿到 text/html 200，加载失败的现场更难查。
+			if name := p[strings.LastIndex(p, "/")+1:]; strings.Contains(name, ".") {
+				http.NotFound(w, r)
+				return
+			}
 			r.URL.Path = "/"
 		} else {
 			switch {

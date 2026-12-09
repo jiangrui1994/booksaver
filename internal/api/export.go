@@ -253,8 +253,15 @@ func (s *Server) handleExportDownload(w http.ResponseWriter, r *http.Request) {
 	var payload store.ExportPayload
 	_ = json.Unmarshal([]byte(job.Payload), &payload)
 	path := s.exportPath(job.ID, payload.Format)
-	if _, err := os.Stat(path); err != nil {
+	st, err := os.Stat(path)
+	if err != nil {
 		writeErr(w, r, http.StatusNotFound, "FILE_MISSING", "文件已被清理，请重新导出")
+		return
+	}
+	// 早期版本有「0 章也算成功」的漏洞，会留下只有书名页的空文件。
+	// 这类文件不该再让用户下载，直接指回去重新导出。
+	if st.Size() < 100 {
+		writeErr(w, r, http.StatusGone, "EMPTY_FILE", "这个导出文件是空的（当时源站没返回正文），请换一个源重新导出")
 		return
 	}
 	title := ""
@@ -417,6 +424,13 @@ func (s *Server) runExport(jobID, userID int64, ref store.BookSourceRef, format 
 			continue // 缺章不写空标题，阅读器会以为这章本来就是空的
 		}
 		out = append(out, export.Chapter{Index: ch.Idx, Title: ch.Title, Content: bodies[i]})
+	}
+
+	// 抓取「成功」但正文全空的典型场景：源站改版、规则失配、目录只解析到 1 章。
+	// 这类结果绝不能标 done——用户点下载会拿到一个只有书名页的空 txt，以为导出成功了。
+	if len(out) == 0 {
+		fail("EMPTY_CONTENT", "抓到的章节正文全是空的，源站可能改版或规则失配，换一个源再导出")
+		return
 	}
 
 	tmp := s.exportPath(jobID, format) + ".part"
