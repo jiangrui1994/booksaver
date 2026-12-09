@@ -332,6 +332,12 @@ onBeforeUnmount(() => {
         </button>
       </p>
 
+      <!-- 文件被 GC 清掉后任务状态还是 done、downloadUrl 也没有了：
+           以前这里什么都不显示，用户只看到「已完成」却没有任何按钮，不知道发生了什么 -->
+      <p v-if="j.type === 'export' && j.status === 'done' && !j.downloadUrl" class="gone">
+        服务器只保留 7 天、最多 2GB 的导出文件，这份已经被清理了。点「再导一次」会重新生成一份。
+      </p>
+
       <div v-if="j.failedTitles && j.failedTitles.length" class="missing">
         <button class="link" type="button" @click="toggleTitles(j.jobId)">
           {{ openTitles.includes(j.jobId) ? '收起缺章清单' : `看看缺了哪 ${j.failedTitles.length} 章` }}
@@ -605,6 +611,13 @@ h1 {
   margin: var(--sp-2) 0 0;
   font-size: var(--fz-caption);
   color: var(--warn);
+}
+
+/* 文件被清理不是错误，只是提示：灰字，别染成红的 */
+.gone {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fz-caption);
+  color: var(--ink-3);
 }
 
 /* 老任务里存着上游的整段 XML（早期把原文直接塞进 error），最多露三行，

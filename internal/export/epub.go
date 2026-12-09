@@ -13,9 +13,15 @@ import (
 )
 
 // EPUB 按 EPUB 3 规范写出：mimetype → META-INF/container.xml → content.opf → nav.xhtml → 章节。
-func EPUB(w io.Writer, b Book, chapters []Chapter) error {
+func EPUB(w io.Writer, b Book, chapters []Chapter) (err error) {
 	zw := zip.NewWriter(w)
-	defer zw.Close()
+	// zip.Close 才写中央目录：它失败的话产物在阅读器里就是打不开的坏文件，
+	// 以前 defer zw.Close() 把错误丢了，任务还标成 done。
+	defer func() {
+		if cerr := zw.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("写完 epub 收尾失败: %w", cerr)
+		}
+	}()
 
 	// 1. mimetype：必须第一个、必须 Store
 	mw, err := zw.CreateHeader(&zip.FileHeader{Name: "mimetype", Method: zip.Store})

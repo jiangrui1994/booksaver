@@ -26,6 +26,20 @@ const (
 	imgCacheKeys = 400
 )
 
+// 只放行真正的位图。以前是「image/ 前缀都过」，于是 image/svg+xml 也能从本站发出去：
+// SVG 里可以带 <script>，等于同源下执行任意 JS、读得到 localStorage 里的 token。
+var imgOKTypes = map[string]bool{
+	"image/png":                true,
+	"image/jpeg":               true,
+	"image/jpg":                true,
+	"image/gif":                true,
+	"image/webp":               true,
+	"image/bmp":                true,
+	"image/avif":               true,
+	"image/x-icon":             true,
+	"image/vnd.microsoft.icon": true,
+}
+
 type imgEntry struct {
 	data    []byte
 	ctype   string
@@ -113,9 +127,9 @@ func (s *Server) handleImageProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty image", http.StatusBadGateway)
 		return
 	}
-	ctype := resp.Header.Get("Content-Type")
-	if !strings.HasPrefix(ctype, "image/") {
-		// 某些站会返回 text/html 的防盗链页，别把它当图片发出去
+	ctype := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if !imgOKTypes[ctype] {
+		// 某些站会返回 text/html 的防盗链页，或者干脆回一个 SVG（可带脚本），都不当图片发出去
 		http.Error(w, "not an image", http.StatusBadGateway)
 		return
 	}
@@ -128,6 +142,8 @@ func (s *Server) handleImageProxy(w http.ResponseWriter, r *http.Request) {
 	imgCache.Unlock()
 
 	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", `inline; filename="cover"`)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	_, _ = w.Write(data)
 }

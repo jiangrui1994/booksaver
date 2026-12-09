@@ -71,6 +71,20 @@ async function tryRefresh(): Promise<boolean> {
   return refreshing
 }
 
+/**
+ * 不走 request() 的那几条路：SSE 搜索、FormData 导入书源、下载 blob 文件。
+ * 它们以前各自裸 fetch，挂了 15 分钟以上的 token 一过期就是硬 401；
+ * 这里统一走一遍「401 → 刷新一次 → 重试」，跟 request() 保持同一套行为。
+ */
+async function authedFetch(path: string, init: RequestInit = {}, retried = false): Promise<Response> {
+  const headers = new Headers(init.headers)
+  const token = getToken()
+  if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+  const res = await fetch(path, { ...init, headers })
+  if (res.status === 401 && !retried && (await tryRefresh())) return authedFetch(path, init, true)
+  return res
+}
+
 export function getUser(): User | null {
   const raw = localStorage.getItem(USER_KEY)
   if (!raw) return null
@@ -292,7 +306,7 @@ export async function searchStream(
   const token = getToken()
   if (token) headers.Authorization = `Bearer ${token}`
 
-  const res = await fetch(`/api/v1/search?q=${encodeURIComponent(q)}`, { headers, signal })
+  const res = await authedFetch(`/api/v1/search?q=${encodeURIComponent(q)}`, { headers, signal })
   if (!res.ok) throw new ApiError(`搜索失败（${res.status}）`, res.status)
   if (!res.body) throw new ApiError('浏览器不支持流式响应', 0)
 
@@ -404,7 +418,7 @@ export async function sourceImport(input: File | { url?: string; data?: string }
     body = JSON.stringify(input)
   }
 
-  const res = await fetch('/api/v1/sources/import', { method: 'POST', headers, body })
+  const res = await authedFetch('/api/v1/sources/import', { method: 'POST', headers, body })
   const text = await res.text()
   const parsed = text ? JSON.parse(text) : null
   if (!res.ok) {
@@ -656,9 +670,7 @@ export function createExportFromSource(body: {
 
 /** 下载要走鉴权头，所以先用 fetch 拿 blob 再手动触发保存 */
 export async function downloadExport(jobId: number, fileName: string) {
-  const res = await fetch(`/api/v1/exports/${jobId}/file`, {
-    headers: { Authorization: `Bearer ${getToken()}` }
-  })
+  const res = await authedFetch(`/api/v1/exports/${jobId}/file`)
   if (!res.ok) throw new Error('下载失败，文件可能已被清理')
   const blob = await res.blob()
   const url = URL.createObjectURL(blob)

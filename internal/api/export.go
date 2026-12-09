@@ -103,6 +103,10 @@ func (s *Server) handleExportCreate(w http.ResponseWriter, r *http.Request) {
 // 用户必须先把书打开一次阅读页才解锁下载按钮，这没有道理。
 func (s *Server) handleExportFromSource(w http.ResponseWriter, r *http.Request) {
 	claims := ClaimsFrom(r.Context())
+	// 从搜索卡片直接下单这条路以前没查配额，等于把每日上限绕过去了
+	if !s.checkQuota(w, r, claims.UserID, store.JobTypeExport, s.cfg.DailyExportLimit, "导出") {
+		return
+	}
 	var req exportFromSourceReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体不合法")

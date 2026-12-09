@@ -23,5 +23,6 @@ services:
     volumes:
       # 数据库、封面缓存、日志
       - ./data:/data
-      # 本地书库：换成你自己的书目录（Windows 路径直接写盘符即可）
-      - D:/xiaohongshu/books/library:/data/books
+      # 本地书库：改成你自己的书目录。以前这里硬编码了开发机的 D:/xiaohongshu/books/library，
+      # Linux / macOS 上会挂出一个空目录甚至启动报错，默认用仓库旁边的 ./library。
+      - ./library:/data/books

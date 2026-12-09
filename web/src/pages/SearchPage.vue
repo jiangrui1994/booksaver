@@ -8,7 +8,7 @@ import TransferDialog from '../components/TransferDialog.vue'
 import { toastError } from '../lib/toast'
 import { saveAlts } from '../lib/bookAlts'
 import { cacheBooks } from '../lib/bookStore'
-import { canTransfer } from '../utils/shareLink'
+import { canTransfer, platformOf, TRANSFERABLE } from '../utils/shareLink'
 import {
   searchStream,
   createExportFromSource,
@@ -306,8 +306,9 @@ async function run(keyword?: string) {
           }
           if (data.books?.length) {
             books.value = mergeBooks(books.value, data.books, kw)
-            // 详情页要按 key 取整本书：来源列表、简介、网盘链接都在这里写一份
-            cacheBooks(data.books)
+            // 详情页要按 key 取整本书：来源列表、简介、网盘链接都在这里写一份。
+            // 传合并后的 books，光传这一批的话，同一本书在别的批次里的来源/网盘链接会被覆盖掉。
+            cacheBooks(books.value)
             // 顺手记下每本书的候选源：阅读器某章抓不到时换源要用它
             for (const b of data.books) {
               if (b.sources?.length) saveAlts(b.title, b.sources)
@@ -355,13 +356,28 @@ function mergeBooks(prev: SearchBook[], incoming: SearchBook[], keyword: string)
     }
     if (!old.cover && b.cover) old.cover = b.cover
     if (!old.author && b.author) old.author = b.author
-    if (!old.shareUrl && b.shareUrl) {
+    // 同一本书可能在好几批里各带一条网盘链接（电报、分享库、书源）。以前只认第一条非空的，
+    // 后一批的百度/阿里链接就丢了；这里按平台优先级覆盖链接，并把各平台的链接都并进 offers。
+    if (b.offers?.length) {
+      const have = old.offers ?? (old.offers = [])
+      for (const o of b.offers) {
+        if (o?.driveType && o.url && !have.some((x) => x.driveType === o.driveType)) have.push(o)
+      }
+    }
+    if (b.shareUrl && shareRank(b.shareUrl) > shareRank(old.shareUrl || '')) {
       old.shareUrl = b.shareUrl
       old.passcode = b.passcode
       old.shareOrigin = b.shareOrigin
     }
   }
   return [...map.values()].sort((a, b) => score(b, keyword) - score(a, keyword))
+}
+
+// 同一个平台链接的优先顺序：夸克最省事，其次百度、115；认不出的给 -1（谁都不换）
+function shareRank(url: string) {
+  const p = platformOf(url)
+  const i = TRANSFERABLE.indexOf(p)
+  return i < 0 ? -1 : TRANSFERABLE.length - i
 }
 
 function score(b: SearchBook, keyword: string) {
@@ -449,7 +465,7 @@ onUnmounted(() => {
       <li>
         <span class="step-no num">02</span>
         <p class="step-t">试读</p>
-        <p class="step-d">内置阅读器，双栏分页、行距字号可调，读到哪里自动记住。</p>
+        <p class="step-d">内置阅读器，字号行距配色可调，读到哪里自动记住。</p>
       </li>
       <li>
         <span class="step-no num">03</span>
@@ -459,25 +475,26 @@ onUnmounted(() => {
     </ol>
   </section>
 
-  <section v-if="status === 'loading'" class="state">
+  <!-- 边收到就边渲染：只要有一本书就先出列表，骨架屏只在「一本都还没到」时撑场面 -->
+  <section v-if="status === 'loading' && !books.length" class="state">
     <div class="skeleton" v-for="i in 3" :key="i" />
     <p class="muted">
       正在并发查询 {{ totalSources || '…' }} 个来源<template v-if="answered">，已响应 {{ answered }} 个</template>，结果会陆续出现。
     </p>
   </section>
 
-  <section v-else-if="status === 'error'" class="state error">
+  <section v-else-if="status === 'error' && !books.length" class="state error">
     <p>{{ error }}</p>
     <AppButton size="sm" @click="run()">重试</AppButton>
   </section>
 
-  <section v-else-if="notice" class="state empty">
+  <section v-else-if="notice && !books.length" class="state empty">
     <h2>引擎就绪，还差来源</h2>
     <p>{{ notice }}</p>
     <p class="muted">来源页支持直接导入 Legado 书源 JSON，一份文件就能带进几百个站点。</p>
   </section>
 
-  <section v-else-if="status === 'done' && books.length">
+  <section v-else-if="books.length">
     <div class="tabs" role="tablist" aria-label="按来源筛选">
       <button
         v-for="t in tabs"
@@ -505,6 +522,7 @@ onUnmounted(() => {
       <span class="muted">
         {{ answered }} / {{ totalSources }} 个来源有结果 · {{ elapsed }}ms
         <template v-if="failed"> · {{ failed }} 个源无响应</template>
+        <template v-if="status === 'loading'"> · 仍在查询，结果会陆续出现</template>
       </span>
     </div>
 

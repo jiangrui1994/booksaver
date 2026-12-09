@@ -6,9 +6,11 @@ import {
   addToShelf,
   fetchChapter,
   fetchToc,
+  fetchShelf,
   getProgress,
   saveProgress,
   type ChapterResponse,
+  type ShelfItem,
   type TocResponse
 } from '../api/client'
 import { toastError, toastSuccess } from '../lib/toast'
@@ -49,6 +51,10 @@ const theme = ref(localStorage.getItem('bs.theme') || 'paper') // paper | sepia 
 
 const shelfBookId = ref<number | null>(null)
 const shelfMsg = ref('')
+// 已经在书架里就显示「已在书架」，别再摆一个点了没用的「加入书架」
+const inShelf = ref(false)
+// 上次读到这一章的哪个位置：进来先记着，等正文渲染完再滚过去
+let pendingPct = 0
 const scrollEl = ref<HTMLElement | null>(null)
 const exportOpen = ref(false)
 
@@ -133,12 +139,17 @@ async function loadToc(forceIdx = 0) {
       // 已经在书架里的书：接着上次那章读
       try {
         const p = await getProgress(data.bookId)
-        if (p && typeof p.chapterIdx === 'number' && p.chapterIdx > 0) start = p.chapterIdx
+        if (p && typeof p.chapterIdx === 'number' && p.chapterIdx > 0) {
+          start = p.chapterIdx
+          // 只记不改：等 openChapter 把正文渲染出来再按这个比例滚，不然高度还是 0
+          if (typeof p.scrollPct === 'number' && p.scrollPct > 0) pendingPct = p.scrollPct
+        }
       } catch {
         /* 没进度就从第一章开始，不用当错误 */
       }
     }
     await openChapter(start > 0 ? start : 1)
+    void syncShelfState(data.bookId)
   } catch (e: any) {
     errMsg.value = e?.message || '拉取目录失败'
   } finally {
@@ -163,7 +174,13 @@ async function openChapter(idx: number) {
     activeIdx.value = data.idx
     skipNotice.value = data.notice || ''
     await nextTick()
-    if (scrollEl.value) scrollEl.value.scrollTop = 0
+    if (scrollEl.value) {
+      // 从书架点进来：恢复上次的滚动位置；切章才回到章首
+      const restore = pendingPct
+      pendingPct = 0
+      const max = scrollEl.value.scrollHeight - scrollEl.value.clientHeight
+      scrollEl.value.scrollTop = restore > 0 && max > 0 ? Math.round(max * restore) : 0
+    }
     scheduleProgress()
     // 目录里当前章滚进可视区
     document.querySelector('.toc-item.active')?.scrollIntoView({ block: 'nearest' })
@@ -221,14 +238,25 @@ async function switchSource() {
 }
 
 async function onShelf() {
-  if (!toc.value) return
+  if (!toc.value || inShelf.value) return
   try {
     const r = await addToShelf(toc.value.bookSourceId)
     shelfBookId.value = r.bookId
+    inShelf.value = true
     toast(`已加入书架：${r.title}`)
     scheduleProgress()
   } catch (e: any) {
     toast(e?.message || '加入书架失败')
+  }
+}
+
+// 打开阅读页时对一次书架：已经在架上的书，「加入书架」按钮不该还能点
+async function syncShelfState(bookId: number) {
+  try {
+    const rows = await fetchShelf()
+    inShelf.value = (rows.items ?? []).some((r: ShelfItem) => r.bookId === bookId)
+  } catch {
+    /* 查不到就按未加入处理，不影响读书 */
   }
 }
 
@@ -251,7 +279,8 @@ function onKey(ev: KeyboardEvent) {
   const tag = (ev.target as HTMLElement)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA') return
   if (ev.key === 'ArrowLeft') go((chapter.value?.prev || 0) - 0 || activeIdx.value - 1)
-  else if (ev.key === 'ArrowRight') go(canNext.value ? chapter.value!.next : activeIdx.value + 1)
+  // 已经是最后一章就别再去请求 idx+1，那只会换回一个 400/404 的红字
+  else if (ev.key === 'ArrowRight' && canNext.value) go(chapter.value!.next)
   else if (ev.key === 'Escape') tocOpen.value = false
 }
 
@@ -323,7 +352,9 @@ function back() {
         <button class="icon wide" type="button" title="导出 TXT / EPUB" @click="exportOpen = true">
           导出
         </button>
-        <button class="icon wide shelf" type="button" @click="onShelf">加入书架</button>
+        <button class="icon wide shelf" type="button" :disabled="inShelf" @click="onShelf">
+          {{ inShelf ? '已在书架' : '加入书架' }}
+        </button>
       </div>
     </div>
 
@@ -497,6 +528,14 @@ function back() {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
+}
+
+/* 已经在书架：按钮退成普通文字按钮，别再用主色催着点 */
+.icon.shelf:disabled {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--paper-ink) 18%, transparent);
+  color: var(--paper-ink-2);
+  cursor: default;
 }
 
 .toc-btn {
@@ -834,9 +873,27 @@ function back() {
     display: none;
   }
 
-  .bar-tools .icon.wide:nth-child(3),
-  .bar-tools .icon.wide:nth-child(4) {
+  /* 移动端以前把行距和配色直接 display:none 藏掉了，晚上看书切不了夜间模式也没法调行距 */
+  .bar {
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .bar-author {
     display: none;
+  }
+
+  .bar-title strong {
+    font-size: var(--fz-body);
+  }
+
+  .bar-tools {
+    gap: 4px;
+  }
+
+  .bar-tools .icon {
+    padding: 3px 6px;
+    font-size: 12px;
   }
 
   .toc {

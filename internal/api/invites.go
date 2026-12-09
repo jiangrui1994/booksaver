@@ -59,6 +59,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")
 		return
 	}
+	// 注册也要哈希一次密码，跟登录共用同一个 IP 限流窗口
+	ip := clientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	if !s.loginIP.allow("reg:"+ip, time.Now()) {
+		writeErr(w, r, http.StatusTooManyRequests, "TOO_MANY_ATTEMPTS", "注册尝试太频繁，等一分钟再试")
+		return
+	}
 	in.Username = strings.TrimSpace(in.Username)
 	if !validUsername(in.Username) {
 		writeErr(w, r, http.StatusBadRequest, "WEAK_INPUT", "用户名为 3–24 位字母、数字、下划线或连字符")
@@ -96,7 +102,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "创建账号失败")
 		return
 	}
-	s.issue(w, r, u.ID, u.Username, u.Role)
+	s.issue(w, r, u.ID, u.Username, u.Role, u.TokenVer)
 }
 
 // ---- 管理端 ----

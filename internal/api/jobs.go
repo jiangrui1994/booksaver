@@ -224,6 +224,10 @@ func (s *Server) handleJobRetry(w http.ResponseWriter, r *http.Request) {
 
 	switch job.Type {
 	case store.JobTypeExport:
+		// 重试也是新跑一次导出，得占当天的额度，不然失败重试就成了绕过上限的后门
+		if !s.checkQuota(w, r, claims.UserID, store.JobTypeExport, s.cfg.DailyExportLimit, "导出") {
+			return
+		}
 		var p store.ExportPayload
 		if json.Unmarshal([]byte(job.Payload), &p) != nil || p.BookSourceID <= 0 ||
 			(p.Format != "txt" && p.Format != "epub") {
@@ -248,6 +252,9 @@ func (s *Server) handleJobRetry(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"jobId": jobID, "status": "queued"})
 
 	case store.JobTypeTransfer:
+		if !s.checkQuota(w, r, claims.UserID, store.JobTypeTransfer, s.cfg.DailyTransferLimit, "转存") {
+			return
+		}
 		var in TransferPayload
 		if json.Unmarshal([]byte(job.Payload), &in) != nil || strings.TrimSpace(in.ShareURL) == "" {
 			writeErr(w, r, http.StatusBadRequest, "BAD_PAYLOAD", "这条任务没有记下分享链接，去「分享库」里重新转一次")

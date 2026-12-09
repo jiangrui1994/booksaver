@@ -13,6 +13,8 @@ type Claims struct {
 	UserID   int64  `json:"uid"`
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	// Ver 是账号的令牌版本号。改密 / 停用 / 登出会让它 +1，拿旧版本号的 refresh 就不能续期了。
+	Ver int64 `json:"ver,omitempty"`
 	// access / refresh，空值按 access 处理（兼容升级前的旧令牌）
 	TokenTyp string `json:"typ,omitempty"`
 	jwt.RegisteredClaims
@@ -30,20 +32,21 @@ const (
 	typRefresh = "refresh"
 )
 
-func IssueAccessToken(secret string, uid int64, username, role string) (string, time.Time, error) {
-	return issue(secret, uid, username, role, typAccess, AccessTTL)
+func IssueAccessToken(secret string, uid int64, username, role string, ver int64) (string, time.Time, error) {
+	return issue(secret, uid, username, role, ver, typAccess, AccessTTL)
 }
 
-func IssueRefreshToken(secret string, uid int64, username, role string) (string, time.Time, error) {
-	return issue(secret, uid, username, role, typRefresh, RefreshTTL)
+func IssueRefreshToken(secret string, uid int64, username, role string, ver int64) (string, time.Time, error) {
+	return issue(secret, uid, username, role, ver, typRefresh, RefreshTTL)
 }
 
-func issue(secret string, uid int64, username, role, typ string, ttl time.Duration) (string, time.Time, error) {
+func issue(secret string, uid int64, username, role string, ver int64, typ string, ttl time.Duration) (string, time.Time, error) {
 	expires := time.Now().Add(ttl)
 	claims := Claims{
 		UserID:   uid,
 		Username: username,
 		Role:     role,
+		Ver:      ver,
 		TokenTyp: typ,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   username,

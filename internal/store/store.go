@@ -42,7 +42,9 @@ type User struct {
 	PasswordHash string
 	Role         string
 	Status       string
-	CreatedAt    time.Time
+	// TokenVer 是 refresh token 的版本号：改密/停用/登出时 +1，旧 refresh 里的 ver 就对不上了
+	TokenVer  int64
+	CreatedAt time.Time
 }
 
 func Open(path string) (*Store, error) {
@@ -175,14 +177,14 @@ func (s *Store) CreateUser(ctx context.Context, username, hash, role string) (*U
 
 func (s *Store) UserByUsername(ctx context.Context, username string) (*User, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, role, status, created_at FROM users WHERE username = ?`, username)
+		`SELECT id, username, password_hash, role, status, token_ver, created_at FROM users WHERE username = ?`, username)
 	return scanUser(row)
 }
 
 // ListUsers 按 id 升序列出账号，供 CLI 查看（不含密码哈希的使用场景也一并返回，调用方自行忽略）。
 func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, username, password_hash, role, status, created_at FROM users ORDER BY id`)
+		`SELECT id, username, password_hash, role, status, token_ver, created_at FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +194,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	for rows.Next() {
 		var u User
 		var created int64
-		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &created); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &u.TokenVer, &created); err != nil {
 			return nil, err
 		}
 		u.CreatedAt = time.Unix(created, 0)
@@ -225,12 +227,17 @@ func (s *Store) SetPassword(ctx context.Context, username, hash string) error {
 		`UPDATE refresh_tokens SET revoked = 1 WHERE user_id = (SELECT id FROM users WHERE username = ?)`, username); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET token_ver = token_ver + 1 WHERE username = ?`, username); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-// SetStatus 启用/停用账号（'active' / 'disabled'）。
+// SetStatus 启用/停用账号（'active' / 'disabled'）。版本号一并 +1，旧 refresh 立即失效。
 func (s *Store) SetStatus(ctx context.Context, username, status string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE users SET status = ? WHERE username = ?`, status, username)
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET status = ?, token_ver = token_ver + 1 WHERE username = ?`, status, username)
 	if err != nil {
 		return err
 	}
@@ -246,7 +253,7 @@ func (s *Store) SetStatus(ctx context.Context, username, status string) error {
 
 func (s *Store) UserByID(ctx context.Context, id int64) (*User, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, role, status, created_at FROM users WHERE id = ?`, id)
+		`SELECT id, username, password_hash, role, status, token_ver, created_at FROM users WHERE id = ?`, id)
 	return scanUser(row)
 }
 
@@ -268,7 +275,17 @@ func (s *Store) SetPasswordByID(ctx context.Context, id int64, hash string) erro
 	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?`, id); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET token_ver = token_ver + 1 WHERE id = ?`, id); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// RevokeTokens 让这个账号手上所有 refresh token 立刻作废（登出、或管理页把人踢下线）。
+// access token 15 分钟自过期，不在这里逐条查库。
+func (s *Store) RevokeTokens(ctx context.Context, userID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET token_ver = token_ver + 1 WHERE id = ?`, userID)
+	return err
 }
 
 // UpdateUser 改角色或状态；两项都传 nil 就是什么都不做。
@@ -279,7 +296,9 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, role, status *string) 
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE users SET
 			role = COALESCE(?, role),
-			status = COALESCE(?, status)
+			status = COALESCE(?, status),
+			/* 停用/启用都换一次版本号：旧 refresh 立刻作废，被停用的账号不能靠手里的令牌续上 */
+			token_ver = token_ver + 1
 		WHERE id = ?`, role, status, id)
 	if err != nil {
 		return err
@@ -318,7 +337,7 @@ func (s *Store) TouchLogin(ctx context.Context, id int64) {
 func scanUser(row *sql.Row) (*User, error) {
 	var u User
 	var created int64
-	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &created)
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &u.TokenVer, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

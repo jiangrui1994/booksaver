@@ -29,6 +29,9 @@ type Server struct {
 	// tgCache 是「频道内关键词搜索」的进程内缓存：找书页每搜一次就会
 	// 到已登记的频道里现搜一遍，同一关键词短时间内不该重复打 t.me。
 	tgCache *tgCache
+	// 登录/注册限流：这两个接口一次要跑一遍 Argon2id，不设限就是一个现成的 CPU/内存炸弹
+	loginIP   *rateWindow
+	loginUser *rateWindow
 }
 
 func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
@@ -39,6 +42,9 @@ func New(cfg *config.Config, st *store.Store, webFS fs.FS) *Server {
 		webFS:    webFS,
 		netGuard: guard,
 		tgCache:  newTGCache(),
+		// 同一 IP 每分钟最多 10 次、同一账号每分钟最多 6 次登录尝试
+		loginIP:   newRateWindow(time.Minute, 10),
+		loginUser: newRateWindow(time.Minute, 6),
 		imgClient: &http.Client{
 			Timeout: 10 * time.Second,
 			// 封面代理有 host 预检，但预检与真正连接之间仍有 DNS rebinding 窗口，
@@ -196,13 +202,21 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusInternalServerError, "DB_ERROR", "创建管理员失败")
 		return
 	}
-	s.issue(w, r, u.ID, u.Username, u.Role)
+	s.issue(w, r, u.ID, u.Username, u.Role, u.TokenVer)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var in credentials
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, r, http.StatusBadRequest, "BAD_REQUEST", "请求体格式错误")
+		return
+	}
+	// 每次登录都要跑一遍 Argon2id，先按 IP 和账号各限一次频，别让人用登录接口当 CPU 炸弹
+	ip := clientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	userKey := strings.ToLower(strings.TrimSpace(in.Username))
+	now := time.Now()
+	if !s.loginIP.allow("ip:"+ip, now) || !s.loginUser.allow("user:"+userKey, now) {
+		writeErr(w, r, http.StatusTooManyRequests, "TOO_MANY_ATTEMPTS", "登录尝试太频繁，等一分钟再试")
 		return
 	}
 	u, err := s.st.UserByUsername(r.Context(), strings.TrimSpace(in.Username))
@@ -219,16 +233,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.st.TouchLogin(r.Context(), u.ID)
-	s.issue(w, r, u.ID, u.Username, u.Role)
+	s.issue(w, r, u.ID, u.Username, u.Role, u.TokenVer)
 }
 
-func (s *Server) issue(w http.ResponseWriter, r *http.Request, uid int64, username, role string) {
-	token, exp, err := auth.IssueAccessToken(s.cfg.Secret, uid, username, role)
+func (s *Server) issue(w http.ResponseWriter, r *http.Request, uid int64, username, role string, ver int64) {
+	token, exp, err := auth.IssueAccessToken(s.cfg.Secret, uid, username, role, ver)
 	if err != nil {
 		writeErr(w, r, http.StatusInternalServerError, "TOKEN_FAILED", "签发令牌失败")
 		return
 	}
-	refresh, _, err := auth.IssueRefreshToken(s.cfg.Secret, uid, username, role)
+	refresh, _, err := auth.IssueRefreshToken(s.cfg.Secret, uid, username, role, ver)
 	if err != nil {
 		writeErr(w, r, http.StatusInternalServerError, "TOKEN_FAILED", "签发令牌失败")
 		return
@@ -263,14 +277,22 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "账号不可用，请重新登录")
 		return
 	}
-	s.issue(w, r, u.ID, u.Username, u.Role)
+	// 改密 / 停用 / 登出都会把版本号 +1：手上这张旧 refresh 不能再换出新 access
+	if claims.Ver != u.TokenVer {
+		writeErr(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "登录已失效（密码或账号状态有变更），请重新登录")
+		return
+	}
+	s.issue(w, r, u.ID, u.Username, u.Role, u.TokenVer)
 }
 
-// handleLogout 只做客户端清理的确认：服务端不存会话表，
-// access token 15 分钟自己过期，撤销靠用户改密码/停用账号这些粗粒度手段。
+// handleLogout 除了让前端清本地令牌，还要在服务端把版本号 +1：
+// 不然"登出"只是本地删了 token，手里那张 refresh 还能续出新的 access。
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	claims := ClaimsFrom(r.Context())
 	if claims != nil {
+		if err := s.st.RevokeTokens(r.Context(), claims.UserID); err != nil {
+			slog.Warn("撤销 refresh token 失败", "user", claims.UserID, "err", err)
+		}
 		slog.Info("用户已登出", "user", claims.UserID)
 	}
 	w.WriteHeader(http.StatusNoContent)

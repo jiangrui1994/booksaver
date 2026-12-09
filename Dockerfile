@@ -10,7 +10,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---------- 2. 后端构建 ----------
-FROM golang:1.24-alpine AS api
+FROM golang:1.26-alpine AS api
 WORKDIR /src
 ENV CGO_ENABLED=0 GOOS=linux
 COPY go.mod go.sum ./

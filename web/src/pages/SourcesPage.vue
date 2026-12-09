@@ -169,7 +169,11 @@ async function checkRules() {
       r.ok ? 'ok' : 'warn'
     )
     await refresh()
-    checkRemaining.value = Math.max(0, (stats.value?.byTier?.l1 ?? 0) - (stats.value?.ruleTested ?? 0))
+    // 后端体检跑的是 L1 + L2_JS 两类，这里少算 l2_js 会一直显示「还有 N 条待测」但其实已经测完了
+    checkRemaining.value = Math.max(
+      0,
+      l1Count.value + jsCount.value - (stats.value?.ruleTested ?? 0)
+    )
   } catch (e) {
     say(e instanceof ApiError ? e.message : '规则体检失败', 'err')
   } finally {

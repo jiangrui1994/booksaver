@@ -341,11 +341,13 @@ func (s *Store) ListShelf(ctx context.Context, userID int64) ([]ShelfItem, error
 		       COALESCE(rp.chapter_idx, 0), COALESCE(rp.scroll_pct, 0), COALESCE(rp.updated_at, 0)
 		FROM shelves sh
 		JOIN books b ON b.id = sh.book_id
-		LEFT JOIN book_sources bs ON bs.id = (
-			SELECT bs2.id FROM book_sources bs2 WHERE bs2.book_id = b.id ORDER BY bs2.readable DESC, bs2.updated_at DESC LIMIT 1
+		LEFT JOIN read_progress rp ON rp.user_id = sh.user_id AND rp.book_id = sh.book_id
+		LEFT JOIN book_sources bs ON bs.id = COALESCE(
+			/* 上次读的是哪个源就用哪个源：换过源的书，按「最近更新」挑会挑回老源，书架点继续读就跳错地方 */
+			(SELECT bs3.id FROM book_sources bs3 WHERE bs3.id = rp.book_source_id LIMIT 1),
+			(SELECT bs2.id FROM book_sources bs2 WHERE bs2.book_id = b.id ORDER BY bs2.readable DESC, bs2.updated_at DESC LIMIT 1)
 		)
 		LEFT JOIN sources src ON src.id = bs.source_id
-		LEFT JOIN read_progress rp ON rp.user_id = sh.user_id AND rp.book_id = sh.book_id
 		WHERE sh.user_id = ?
 		ORDER BY COALESCE(rp.updated_at, 0) DESC, sh.added_at DESC`, userID)
 	if err != nil {
@@ -373,7 +375,12 @@ func (s *Store) ListShelf(ctx context.Context, userID int64) ([]ShelfItem, error
 
 // RemoveShelf 从书架移除（只影响当前用户，不删书本身）。
 func (s *Store) RemoveShelf(ctx context.Context, userID, bookID int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM shelves WHERE user_id = ? AND book_id = ?`, userID, bookID)
+	// 前端弹窗明确说「阅读进度会一起清掉」，那就真清：只删 shelves 的话，
+	// 重新加回书架会从上次那一章继续，承诺对不上。
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM shelves WHERE user_id = ? AND book_id = ?`, userID, bookID); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM read_progress WHERE user_id = ? AND book_id = ?`, userID, bookID)
 	return err
 }
 
