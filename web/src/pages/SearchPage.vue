@@ -52,10 +52,10 @@ function hasLegado(b: SearchBook) {
   return (b.sources ?? []).some((s) => s.sourceId > 0)
 }
 
-// 「网盘资源」只算手工导进分享库的；频道抓来/现搜到的归「电报频道」，
-// 否则同一批电报结果会在两个 tab 里各出现一次。
+// 「网盘资源」按「有没有网盘链接」算，不区分链接是手工贴的、还是频道抓的；
+// 「电报频道」按「从哪来的」算。两个 tab 是不同维度，频道抓到的书两边都会出现。
 function hasShare(b: SearchBook) {
-  return !!b.shareUrl && b.shareOrigin !== 'tg'
+  return !!b.shareUrl
 }
 
 function fromTG(b: SearchBook) {
@@ -480,8 +480,8 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <p v-if="tab === 'tg'" class="muted tab-tip">
-      「电报频道」包含两类：分享库里已经存下的，以及这次搜索时在已登记频道里现搜命中、刚落库的。
+    <p v-if="tab === 'tg' || tab === 'share'" class="tab-tip">
+      网盘资源按「有没有网盘链接」算，电报频道按「从哪抓来的」算：频道里抓到的书本身就是网盘分享，所以两边都会出现。
     </p>
 
     <div class="result-head">
@@ -861,9 +861,30 @@ onUnmounted(() => {
 }
 
 .tab-tip {
-  margin: calc(-1 * var(--sp-2)) 0 var(--sp-3);
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: var(--sp-3) 0 0;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
+.tab-tip::before {
+  content: 'i';
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-family: var(--font-serif);
+  font-size: 10px;
+  font-style: italic;
+  line-height: 12px;
+  text-align: center;
 }
 
 .result-head {
