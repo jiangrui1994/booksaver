@@ -5,6 +5,7 @@ import AppButton from '../components/AppButton.vue'
 import BookCard from '../components/BookCard.vue'
 import DownloadDialog from '../components/DownloadDialog.vue'
 import TransferDialog from '../components/TransferDialog.vue'
+import { toastError } from '../lib/toast'
 import {
   searchStream,
   createExportFromSource,
@@ -243,6 +244,7 @@ async function download(b: SearchBook, format: 'txt' | 'epub') {
     pollDownload(job.jobId, b.title, format)
   } catch (e: any) {
     dlMsg.value = `《${b.title}》导出失败：${e?.message || '未知错误'}`
+    toastError(dlMsg.value)
   } finally {
     dlBusy.value = ''
   }
@@ -315,6 +317,7 @@ async function run(keyword?: string) {
     if ((e as Error).name === 'AbortError') return
     status.value = 'error'
     error.value = e instanceof ApiError ? e.message : '搜索失败，请检查服务状态'
+    toastError(error.value)
   }
 }
 

@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import DirPicker from '../components/DirPicker.vue'
 import { cleanPath } from '../utils/drivePath'
+import { toastError, toastSuccess } from '../lib/toast'
 import {
   bindDrive,
   checkDrive,
@@ -105,9 +106,12 @@ async function recheck(d: DriveAccount) {
   try {
     const r = await checkDrive(d.id)
     notice.value = `体检通过：${r.nickname || '已连接'}，已用 ${size(r.quotaUsed)} / ${size(r.quotaTotal)}`
+    toastSuccess(notice.value)
     await load()
   } catch (e: any) {
     error.value = e?.message || '体检失败'
+    // 接口层的 toast 已经弹了，这里再兜一次：万一错误不是从 request() 出来的
+    toastError(error.value)
     await load()
   }
 }

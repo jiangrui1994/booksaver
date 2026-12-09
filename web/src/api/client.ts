@@ -1,10 +1,11 @@
+import { toastError } from '../lib/toast'
+
 export interface User {
   id: number
   username: string
   role: 'admin' | 'user'
   createdAt: number
 }
-
 export interface LoginResp {
   token: string
   user: User
@@ -43,12 +44,45 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
-  const res = await fetch(path, { ...init, headers })
+  let res: Response
+  try {
+    res = await fetch(path, { ...init, headers })
+  } catch (err: any) {
+    // 浏览器层面就失败了（服务没起来、断网、被代理拦）：原话是 Failed to fetch，翻成人话
+    if (err?.name === 'AbortError') throw err
+    const msg = '连不上服务：确认服务已启动、网络正常'
+    toastError(msg)
+    throw new ApiError(msg, 0, 'NETWORK')
+  }
+
   const text = await res.text()
-  const body = text ? JSON.parse(text) : null
+  // 服务端异常时可能不是 JSON（代理页、502 之类），不能让它变成 JSON.parse 的报错
+  let body: any = null
+  if (text) {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = null
+    }
+  }
   if (!res.ok) {
-    const msg = body?.error?.message || body?.message || `请求失败（${res.status}）`
-    throw new ApiError(msg, res.status, body?.error?.code)
+    const msg =
+      body?.error?.message || body?.message || `请求失败（${res.status}）`
+    const code = body?.error?.code || body?.code
+    const isAuth = path.startsWith('/api/v1/auth/') || path.startsWith('/api/v1/setup')
+
+    // 令牌过期单独处理：清掉本地状态，让外层跳回登录页
+    if (res.status === 401 && !isAuth) {
+      setToken('')
+      setUser(null)
+      toastError('登录已过期，请重新登录')
+      window.dispatchEvent(new CustomEvent('booksaver:unauthorized'))
+      throw new ApiError('登录已过期，请重新登录', 401, code)
+    }
+
+    // 所有接口错误都弹出来。页面里想再写一遍内联提示也没关系，这里是兜底。
+    toastError(msg)
+    throw new ApiError(msg, res.status, code)
   }
   return body as T
 }

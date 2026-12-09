@@ -77,6 +77,8 @@ cd web && npm run dev         # http://localhost:5173，自动代理到 8080
 
 日志在 `data/srv.out.log` 与 `data/srv.err.log`，PID 在 `data/booksaver.pid`。
 
+**别随手换 `SECRET`**：网盘 Cookie 是用它加密存盘的，换了之后所有已绑定的网盘都会变成「cookie 解不开，请重新绑定」，登录令牌也会全部失效。脚本只在第一次生成密钥，之后一直用同一个。
+
 **注意**：`bin/booksaver.exe` 会把前端 `internal/web/dist` 打包进去（`go:embed`），所以只改前端不重编后端，页面是不会变的 —— 用 `-Build`。
 
 ### 第一次用，书源从哪来

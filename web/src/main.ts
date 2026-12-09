@@ -4,6 +4,19 @@ import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
 import './styles/base.css'
 import { getToken } from './api/client'
+import { toastError } from './lib/toast'
+
+// 最后一道兜底：页面里忘了 catch 的 Promise 和同步异常，也要让用户看见
+window.addEventListener('unhandledrejection', (e) => {
+  const reason: any = e.reason
+  if (reason?.name === 'AbortError') return
+  toastError(reason?.message || reason?.toString?.() || '操作失败')
+})
+
+window.addEventListener('error', (e) => {
+  // 资源加载失败没有 message，不值得弹；脚本报错才弹
+  if (e.message) toastError(e.message)
+})
 
 const router = createRouter({
   history: createWebHistory(),

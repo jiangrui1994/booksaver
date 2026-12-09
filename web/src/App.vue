@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { KeepAlive } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import HealthBar from './components/HealthBar.vue'
+import AppToast from './components/AppToast.vue'
 import { getToken, getUser, setToken, setUser } from './api/client'
 
 const router = useRouter()
@@ -22,6 +23,16 @@ function logout() {
   setUser(null)
   router.push({ name: 'login' })
 }
+
+// 令牌过期时由 api/client 发出事件，这里统一踢回登录页
+function onUnauthorized() {
+  setToken('')
+  setUser(null)
+  if (route.name !== 'login') router.push({ name: 'login' })
+}
+
+onMounted(() => window.addEventListener('booksaver:unauthorized', onUnauthorized))
+onUnmounted(() => window.removeEventListener('booksaver:unauthorized', onUnauthorized))
 </script>
 
 <template>
@@ -62,6 +73,8 @@ function logout() {
         </KeepAlive>
       </RouterView>
     </main>
+
+    <AppToast />
   </div>
 </template>
 
