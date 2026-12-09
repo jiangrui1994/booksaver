@@ -56,6 +56,29 @@ cd web && npm run dev         # http://localhost:5173，自动代理到 8080
 
 首次启动会用 `BOOKSAVER_ADMIN_USER` / `BOOKSAVER_ADMIN_PASSWORD` 创建管理员；两个都留空时，可以打开页面走 `/api/v1/setup` 初始化。
 
+### Windows 上日常启动（推荐）
+
+```powershell
+# 启动（用已经编好的 bin\booksaver.exe，约 5 秒）
+.\scripts\run-local.ps1
+
+# 改过代码后：先编前端 + 后端再启动
+.\scripts\run-local.ps1 -Build
+
+# 停止
+.\scripts\stop-local.ps1
+
+# 可选：登录自启 + 每 5 分钟守护（服务挂了自动拉起）
+.\scripts\install-autostart.ps1
+.\scripts\install-autostart.ps1 -Remove     # 取消
+```
+
+脚本会自己探测本机代理（7897 / 7890 / 10809 / 1080）给抓频道用，把 `SECRET` 落到 `data/.secret`，这样重启后已登录的会话不会全掉；服务已经在跑时直接返回，不会重复起。
+
+日志在 `data/srv.out.log` 与 `data/srv.err.log`，PID 在 `data/booksaver.pid`。
+
+**注意**：`bin/booksaver.exe` 会把前端 `internal/web/dist` 打包进去（`go:embed`），所以只改前端不重编后端，页面是不会变的 —— 用 `-Build`。
+
 ### 第一次用，书源从哪来
 
 这个仓库**只发引擎，不发书源清单** —— 书源是用户自己配置的来源，分发它们等于分发别人的抓取规则与站点地址。你需要的是一份 Legado 书源 JSON，然后导进来：
