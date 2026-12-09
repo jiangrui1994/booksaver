@@ -31,11 +31,28 @@ export function driveLabel(type: string): string {
   return LABELS[type] || type || '网盘'
 }
 
+/** 能一键转存的网盘（阿里云盘只认链接、没有驱动，不算） */
+export const TRANSFERABLE = ['quark', 'baidu', '115']
+
+/** 这本书到底能存到哪几个网盘：卡片标签和转存弹窗的账号下拉都按这个口径 */
+export function transferablePlatforms(
+  offers?: { driveType: string }[],
+  shareUrl?: string
+): string[] {
+  const set = new Set<string>()
+  for (const o of offers || []) {
+    if (TRANSFERABLE.includes(o.driveType)) set.add(o.driveType)
+  }
+  const p = platformOf(shareUrl || '')
+  if (TRANSFERABLE.includes(p)) set.add(p)
+  return TRANSFERABLE.filter((x) => set.has(x))
+}
+
 export function driveOf(url: string): string {
   const p = platformOf(url)
   return p ? driveLabel(p) : ''
 }
 
 export function canTransfer(url: string): boolean {
-  return !!platformOf(url)
+  return TRANSFERABLE.includes(platformOf(url))
 }

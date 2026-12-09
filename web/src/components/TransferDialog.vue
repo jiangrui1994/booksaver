@@ -50,7 +50,6 @@ const done = computed(() => job.value?.status === 'done')
 /** 这本书在其它网盘的分享：换账号时按平台把链接一起换掉。
  * 以前换到百度账号、链接还是夸克那条，点转存必然失败——用户是对的，链接该自动跟账号走。 */
 const offers = computed(() => props.offers || [])
-const current = computed(() => drives.value.find((d) => d.id === driveId.value) || drives.value[0] || null)
 const platform = computed(() => platformOf(shareUrl.value))
 const platformLabel = computed(() => (platform.value ? driveLabel(platform.value) : ''))
 /** 刚刚因为换账号而换了链接时给一句提示，免得用户以为链接被改错了 */
@@ -58,6 +57,24 @@ const swapped = ref('')
 
 function offerFor(type: string) {
   return offers.value.find((o) => o.driveType === type && !!o.url)
+}
+
+/** 账号下拉只列「能存这条分享」的账号：和链接同平台，或者这本书有那个平台的链接
+ * （选了会自动换链接）。其它平台的账号不给选——选了也是注定失败，别摆出来让人踩。 */
+const usableDrives = computed(() => {
+  if (!platform.value) return drives.value
+  return drives.value.filter((d) => d.type === platform.value || !!offerFor(d.type))
+})
+const current = computed(
+  () => usableDrives.value.find((d) => d.id === driveId.value) || usableDrives.value[0] || null
+)
+
+/** 下拉里一行账号怎么写：有昵称才带括号区分，昵称为空就只写平台，
+ * 以前会写成「夸克（夸克）」，同一句话说了两遍。 */
+function driveText(d: { nickname?: string; type: string }) {
+  const label = driveLabel(d.type)
+  const nick = (d.nickname || '').trim()
+  return nick && nick !== label ? `${nick}（${label}）` : label
 }
 
 function syncLinkToDrive() {
@@ -76,23 +93,23 @@ function syncLinkToDrive() {
 /** 为什么现在不能提交：不管哪种原因都要说人话，并把按钮置灰 */
 const blocked = computed(() => {
   const d = current.value
-  if (!d) return '还没有绑定任何网盘账号'
+  if (!drives.value.length) return '还没有绑定任何网盘账号'
+  if (!d) {
+    // 有账号、但每一个都存不了这条分享（平台对不上）
+    const mine = drives.value.map((x) => driveLabel(x.type)).join('、')
+    return `这条是${platformLabel.value || '网盘'}的分享，你绑的账号（${mine}）都存不了它。去「网盘」页绑一个${platformLabel.value || '对应平台'}账号。`
+  }
   if (!shareUrl.value.trim()) return '缺少分享链接'
   if (d.status === 'expired') {
     return `这个${driveLabel(d.type)}账号的 Cookie 已失效，先去「网盘」页重新绑定。`
   }
-  // 链接平台和账号平台对不上、这本书又没那个平台的链接：只能说明白，不能硬提交
-  if (platform.value && d.type !== platform.value && !offerFor(d.type)) {
-    return `这本书只有${platformLabel.value}的分享链接，没有${driveLabel(d.type)}的。换一个${platformLabel.value}账号，或者去「分享库」补一条${driveLabel(d.type)}链接。`
-  }
   return ''
 })
 
-/** 换账号或换链接后要重新挑一个能用、且平台对得上的账号 */
+/** 换账号或换链接后要重新挑一个能用的账号：优先和链接同平台的那个 */
 function pickDrive() {
-  // 优先挑和链接同平台、且没失效的那个：用户打开弹窗最想做的就是「直接转」
-  const same = drives.value.find((d) => d.type === platform.value && d.status !== 'expired')
-  const any = drives.value.find((d) => d.status !== 'expired') || drives.value[0]
+  const same = usableDrives.value.find((d) => d.type === platform.value && d.status !== 'expired')
+  const any = usableDrives.value.find((d) => d.status !== 'expired') || usableDrives.value[0]
   driveId.value = (same || any || null)?.id ?? null
 }
 
@@ -249,11 +266,15 @@ onBeforeUnmount(stopPolling)
     <div v-else-if="!job" class="body">
       <label class="f">
         <span>账号</span>
-        <select v-if="drives.length" v-model.number="driveId">
-          <option v-for="d in drives" :key="d.id" :value="d.id">
-            {{ d.nickname || driveLabel(d.type) }}（{{ driveLabel(d.type) }}）{{ d.status === 'expired' ? '（已失效）' : '' }}
+        <select v-if="usableDrives.length" v-model.number="driveId">
+          <option v-for="d in usableDrives" :key="d.id" :value="d.id">
+            {{ driveText(d) }}{{ d.status === 'expired' ? '（已失效）' : '' }}
           </option>
         </select>
+        <div v-else class="noacc">
+          没有能存这条分享的账号：它是{{ platformLabel || '未知网盘' }}的。
+          <button class="link" type="button" @click="goDrives">去绑定{{ platformLabel || '对应平台' }}账号</button>
+        </div>
       </label>
 
       <label class="f">
@@ -435,6 +456,16 @@ onBeforeUnmount(stopPolling)
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--sp-3);
+}
+
+.noacc {
+  padding: 8px 10px;
+  font-size: var(--fz-body-s);
+  line-height: 1.7;
+  color: var(--ink-2);
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  border-radius: var(--r-6);
 }
 
 .acts-row {

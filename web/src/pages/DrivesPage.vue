@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import AppButton from '../components/AppButton.vue'
 import DirPicker from '../components/DirPicker.vue'
 import { cleanPath } from '../utils/drivePath'
+import { driveLabel } from '../utils/shareLink'
 import { toastError, toastSuccess } from '../lib/toast'
 import {
   bindDrive,
@@ -192,7 +193,7 @@ async function transfer() {
     return
   }
   if (!shareUrl.value.trim()) {
-    error.value = '粘贴一条夸克分享链接'
+    error.value = '粘贴一条网盘分享链接（夸克 / 百度 / 115）'
     return
   }
   if (d.status === 'expired') {
@@ -263,7 +264,7 @@ onBeforeUnmount(stopPolling)
     <div>
       <h1>网盘</h1>
       <p class="muted">
-        把夸克分享直接转存到自己账号里。Cookie 加密存在本地库，只在服务端发请求时用，接口永远不会把它回给浏览器。
+        把夸克 / 百度 / 115 的分享直接转存到自己账号里。Cookie 加密存在本地库，只在服务端发请求时用，接口永远不会把它回给浏览器。
       </p>
     </div>
     <AppButton size="sm" :disabled="loading" @click="load">刷新</AppButton>
@@ -291,9 +292,9 @@ onBeforeUnmount(stopPolling)
       <article v-for="d in drives" v-else :key="d.id" class="card" :class="{ on: current?.id === d.id }">
         <header class="d-head">
           <div>
-            <h3 class="d-name">{{ d.nickname || '夸克账号' }}</h3>
+            <h3 class="d-name">{{ d.nickname || driveLabel(d.type) + '账号' }}</h3>
             <p class="d-sub">
-              <span class="tag">{{ d.type }}</span>
+              <span class="tag">{{ driveLabel(d.type) }}</span>
               <span :class="['dot', d.status]">{{ d.status === 'ok' ? '正常' : '已失效' }}</span>
               <span class="ago">{{ ago(d.checkedAt) }}</span>
             </p>
@@ -336,7 +337,7 @@ onBeforeUnmount(stopPolling)
         </div>
 
         <p class="hint">
-          当前使用：<b>{{ current?.nickname || '未选择' }}</b>
+          当前使用：<b>{{ current ? (current.nickname || driveLabel(current.type)) : '未选择' }}</b>
           <template v-if="!usable.length">（先绑定一个可用的账号）</template>
         </p>
 

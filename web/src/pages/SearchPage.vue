@@ -454,7 +454,7 @@ onUnmounted(() => {
       <li>
         <span class="step-no num">03</span>
         <p class="step-t">带走</p>
-        <p class="step-d">导出 EPUB / TXT，或一键转存到自己的夸克网盘。</p>
+        <p class="step-d">导出 EPUB / TXT，或一键转存到自己的网盘。</p>
       </li>
     </ol>
   </section>

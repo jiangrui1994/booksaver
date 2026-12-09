@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import SourceBadge from './SourceBadge.vue'
 import { imgUrl, type SearchBook } from '../api/client'
+import { driveLabel, transferablePlatforms } from '../utils/shareLink'
 
-defineProps<{ book: SearchBook }>()
+const props = defineProps<{ book: SearchBook }>()
 
 // 源站图片经常 403 / 防盗链，加载失败就退回文字封面，别留一个白框
 const coverBroken = ref(false)
+
+/** 支持哪些网盘转存：来源下面单独一行标出来，省得点进弹窗才发现没那个盘 */
+const drives = computed(() => transferablePlatforms(props.book.offers, props.book.shareUrl))
 </script>
 
 <template>
@@ -39,6 +43,11 @@ const coverBroken = ref(false)
           :name="s.sourceName"
         />
       </div>
+
+      <p v-if="drives.length" class="drives">
+        <span class="drives-t">可转存</span>
+        <span v-for="d in drives" :key="d" class="drive-t">{{ driveLabel(d) }}</span>
+      </p>
     </div>
 
     <div class="actions">
@@ -130,6 +139,28 @@ const coverBroken = ref(false)
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.drives {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fz-caption);
+}
+
+.drives-t {
+  color: var(--ink-3);
+}
+
+.drive-t {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-6);
+  color: var(--ink-2);
+  background: var(--surface-2);
+  line-height: 1.6;
 }
 
 .actions {

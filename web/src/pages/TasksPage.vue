@@ -13,6 +13,7 @@ import {
   type DriveAccount,
   type JobRow
 } from '../api/client'
+import { driveLabel } from '../utils/shareLink'
 
 const router = useRouter()
 const items = ref<JobRow[]>([])
@@ -327,7 +328,7 @@ onBeforeUnmount(() => {
       <p v-if="j.error" class="err" :title="prettyError(j.error)">
         <span class="etext">{{ prettyError(j.error) }}</span>
         <button v-if="needsRebind(j)" class="link" type="button" @click="router.push('/drives')">
-          去重新绑定夸克账号
+          去重新绑定网盘账号
         </button>
       </p>
 
@@ -379,7 +380,7 @@ onBeforeUnmount(() => {
           <span>网盘</span>
           <select v-model.number="uploadDrive">
             <option v-for="d in drives" :key="d.id" :value="d.id">
-              {{ d.nickname ? `${d.nickname}（${d.type}）` : d.type }}{{ d.status === 'expired' ? ' · Cookie 待复核' : '' }}
+              {{ d.nickname ? `${d.nickname}（${driveLabel(d.type)}）` : driveLabel(d.type) }}{{ d.status === 'expired' ? ' · Cookie 待复核' : '' }}
             </option>
           </select>
         </label>
@@ -399,7 +400,7 @@ onBeforeUnmount(() => {
             {{ uploading ? '提交中…' : '开始上传' }}
           </AppButton>
           <button v-if="!uploadDrive" class="link" type="button" @click="router.push('/drives')">
-            去绑定夸克账号
+            去绑定网盘账号
           </button>
           <button class="link" type="button" @click="uploadFor = null">取消</button>
         </div>
